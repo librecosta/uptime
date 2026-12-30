@@ -218,8 +218,8 @@ pass. Deployment examples must preserve process-CWD paths and offline bbolt lock
 
 ## Stable Release Workflow
 
-`.github/workflows/release.yml` accepts only tag pushes in `librecosta/uptime`;
-it has no manual publishing entry point. A read-only job validates stable SemVer
+`.github/workflows/release.yml` accepts tag pushes and manual runs on master in librecosta/uptime.
+For manual publication, select Release and enter the existing stable tag at master HEAD. No prior CI run is required. A read-only job validates stable SemVer
 (`vMAJOR.MINOR.PATCH`, no leading zeroes or suffixes), dereferences the tag, and
 requires equality with freshly fetched `origin/master` HEAD and the event checkout.
 Before building or enabling publishing jobs, it requires a nonempty
@@ -257,10 +257,10 @@ tag, or a draft/partial release may remain after failure. Inspect the run logs,
 tag SHA, both image digests, Release assets and checksums before deciding how to
 recover. A full rerun stops on existing output; rerunning only a failed job can
 reuse successful prerequisites. Do not delete, replace or roll back published
-output automatically. Concurrent manual publishers are outside this lock and
-must be coordinated; keep master and release tags fixed throughout publication.
+output automatically. Manual and tag-triggered runs share the same workflow lock.
+Keep master and release tags fixed throughout publication.
 
-For workflow changes, run `make check` once, lint Actions YAML and check shell
+For workflow changes, lint Actions YAML and check shell
 syntax. Exercise tag guards with temporary Git repositories: valid lightweight
 and annotated tags, invalid versions, a tag behind/ahead of master, moved refs,
 and fetch failures. Check that PR previews retain only read permissions and no
@@ -268,8 +268,8 @@ publishing commands. Static checks do not prove a GitHub-hosted run succeeded.
 Reuse unchanged, recorded RC builds instead of rebuilding all five platforms.
 
 Integration PR creation, merges and stable tag pushes require explicit human
-authorization. Before release, retain actual pre-master PR Go/distribution/Docker
+authorization. For routine releases, retain actual pre-master PR Go/distribution/Docker
 results, complete the separate P8-A2 Windows RC native acceptance, and record
 systemd gaps. Review final README/release notes and the pinned upstream version
-before tagging; this workflow does not waive those gates. After an authorized
+before tagging. Manual runs require release authorization and the same artifact checks. They do not require earlier CI results. After an authorized
 release, verify all six assets, GHCR public visibility and anonymous pulls.

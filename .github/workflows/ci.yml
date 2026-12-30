@@ -2,8 +2,10 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: ['*.md', 'docs/**/*.md', '.agents/**/*.md']
     branches: [pre-master, master]
   push:
+    paths-ignore: ['*.md', 'docs/**/*.md', '.agents/**/*.md']
     branches:
       - develop
       - pre-master

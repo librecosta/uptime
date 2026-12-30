@@ -3,6 +3,7 @@ name: Docker preview
 on:
   workflow_dispatch:
   pull_request:
+    paths-ignore: ['*.md', 'docs/**/*.md', '.agents/**/*.md']
     branches: [pre-master]
   push:
     branches: [develop]

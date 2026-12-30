@@ -3,6 +3,7 @@ name: Distribution preview
 on:
   workflow_dispatch:
   pull_request:
+    paths-ignore: ['AGENTS.md', 'docs/**/*.md', '.agents/**/*.md']
     branches: [pre-master]
 
 permissions:

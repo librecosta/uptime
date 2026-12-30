@@ -1,6 +1,12 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing stable tag at the current master commit (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
   push:
     tags: ['v*.*.*']
 
@@ -18,7 +24,7 @@ defaults:
 
 jobs:
   prepare:
-    if: github.repository == 'librecosta/uptime' && github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.repository == 'librecosta/uptime' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -27,7 +33,7 @@ jobs:
       checksums: ${{ steps.build.outputs.checksums }}
       artifact: ${{ steps.artifact.outputs.artifact-id }}
     env:
-      VERSION: ${{ github.ref_name }}
+      VERSION: ${{ inputs.version || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -212,3 +218,5 @@ jobs:
             "dist/librecosta-uptime_${VERSION}_windows_amd64.zip" \
             dist/SHA256SUMS
           gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,assets |
+            jq -e --arg version "$VERSION" '(.isDraft == false) and (.tagName == $version) and (.assets | length == 6) and all(.assets[]; .state == "uploaded" and .size > 0)'
