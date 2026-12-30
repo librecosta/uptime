@@ -23,7 +23,7 @@ func TestMaintenanceConfiguration(t *testing.T) {
 		{"documents", "endpoints: []\n---\nendpoints: []", false},
 		{"active TLS", "endpoints: []\nserver: {tls: {enabled: true, cert_file: SECRET, key_file: SECRET}}", false},
 		{"active auth", "endpoints: []\nauth: {enabled: true, basic: {username: test, password_hash: SECRET}}", false},
-		{"active redis", "endpoints: []\nstorage: {type: redis, redis: {url: 'redis://SECRET@host:bad'}}", false},
+		{"active valkey", "endpoints: []\nstorage: {type: valkey, valkey: {state: {url: 'valkey://SECRET@host:bad'}}}", false},
 		{"active env", "endpoints: []\nui: {title: '${MISSING_TITLE}'}", false},
 		{"inactive env", "endpoints: []\nauth: {basic: {username: '${MISSING_SECRET}'}}", true},
 		{"invalid endpoint", "endpoints: [{id: web, url: SECRET}]", false},

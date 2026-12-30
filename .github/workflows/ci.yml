@@ -46,25 +46,25 @@ jobs:
           check-latest: true
       - run: make race
 
-  redis-integration:
-    name: Redis integration (Go 1.27.x)
+  valkey-integration:
+    name: Valkey integration (Go 1.27.x)
     runs-on: ubuntu-latest
     services:
-      redis:
-        image: redis:8.2.1-alpine
+      valkey:
+        image: valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
         ports:
           - 6379:6379
         options: >-
-          --health-cmd "redis-cli ping"
+          --health-cmd "valkey-cli ping"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
     env:
-      UPTIME_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      UPTIME_TEST_VALKEY_URL: valkey://127.0.0.1:6379/15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '>=1.27.3 <1.28.0'
           check-latest: true
-      - run: go test ./internal/app/... ./internal/alerts/... -run '^TestRedisIntegration' -count=1
+      - run: go test ./internal/app/... ./internal/alerts/... -run '^TestValkeyIntegration' -count=1

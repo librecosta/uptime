@@ -24,7 +24,7 @@ import (
 func TestServiceRemoveActiveBeforeOpen(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	for _, storage := range []string{"", "storage: {type: redis, redis: {url: 'redis://user:SECRET@never-resolves.invalid'}}\n"} {
+	for _, storage := range []string{"", "storage: {type: valkey, valkey: {state: {url: 'valkey://user:SECRET@never-resolves.invalid'}}}\n"} {
 		writeConfig(t, "uptime.yaml", validConfig+storage)
 		var stdout, stderr bytes.Buffer
 		code := runService(context.Background(), []string{"remove", "web"}, &stdout, &stderr, func(context.Context, config.Config) (serviceSession, error) {
@@ -213,7 +213,7 @@ func (w afterRemovalCloseWriter) Write(data []byte) (int, error) {
 func TestServiceRemoveFailuresAndClose(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeConfig(t, "uptime.yaml", "endpoints: []")
-	cause := errors.New("redis://user:SECRET@host")
+	cause := errors.New("valkey://user:SECRET@host")
 	for _, failure := range []string{"missing", "list", "remove", "readback", "recreated", "close", "canceled", "cancel-after-list", "stdout", "success"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())

@@ -138,7 +138,7 @@ func diagnostic(stderr io.Writer, message string, code int) int {
 const serveHelp = `Usage:
   uptime serve [--config PATH]
 
-Run the uptime service with bbolt or Redis storage, HTTP/HTTPS, and optional Basic Auth.
+Run the uptime service with bbolt or Valkey storage, HTTP/HTTPS, and optional Basic Auth.
 
 Options:
   --config PATH   Configuration file (default "./uptime.yaml")

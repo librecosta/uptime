@@ -33,7 +33,7 @@ type RemovalStore interface {
 // Call CheckDetached before opening store, and Close it before reporting success.
 // Remove does not own the storage lifetime. Errors after a deletion attempt cannot
 // guarantee that data is unchanged; no retry is performed.
-// Redis writers may recreate a service even after the read-back finds it absent.
+// Valkey writers may recreate a service even after the read-back finds it absent.
 func Remove(ctx context.Context, store RemovalStore, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err

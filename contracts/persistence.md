@@ -2,49 +2,41 @@
 
 P1 implements these constraints in the public `storage/bbolt` package. P3 supplies
 the same public Store to Fiber Uptime's standalone runtime; Schema v1 is unchanged.
-The bbolt representation and guarantees below apply to that backend. P4 Redis
-persistence uses the pinned Uptime native backend through Fiber Storage Redis;
-LibreCosta does not define Redis keys, serialization, or a Redis Store implementation.
+The bbolt representation and guarantees below apply to that backend. Valkey uses the internal history adapter with the pinned Fiber Uptime key and serialization formats.
 
 v0.2.0 adds an optional alert runtime with its own bbolt database
-and Redis namespace. These monitoring constraints and Schema v1 remain unchanged;
+and Valkey namespace. These monitoring constraints and Schema v1 remain unchanged;
 the independent alert representation is defined in [alerts](alerts.md).
 
 ## Backend Selection and Ownership
 
-- Exactly one active persistence source: bbolt via `uptime.Config.Storage`, or
-  Redis via `uptime.Config.Store` and the validated `StorageKeyPrefix`.
+- Configure one active backend via uptime.Config.Storage, either bbolt or Valkey.
 - Switching backends does not migrate, merge, dual-write, or delete old history.
   Failure never triggers fallback to another backend or memory.
-- Redis provides shared persistence only; no leader election or distributed
+- Valkey provides shared persistence only; no leader election or distributed
   scheduling. Each instance probes independently.
-- The app owns the go-redis client; Fiber Storage Redis borrows it. Open/construct
-  and Ping before binding or starting Uptime. Redis preflight is limited to five
-  seconds; readiness Ping to one second. Keep Uptime's own Init/Ping and degraded
-  recovery after handoff. No Reset/FLUSHDB/FLUSHALL or YAML tuning knobs.
-- After Uptime workers and HTTP handlers stop, close the Fiber Redis handle then
-  its client. Preserve both failures together with primary/shutdown errors.
+- The app owns one valkey-go client shared by history and alerts. Ping before binding and close after all workers stop. No database resets or automatic retries.
 
 P6-A standalone sessions reuse those resources without starting the runtime.
 They query through the public Store contract and remove services only on explicit
-request, using bbolt's method or upstream `uptime.RemoveService`. bbolt still
-requires an existing file and exclusive access; Redis sessions can coexist with other clients.
+request, using bbolt's method or the history adapter. bbolt still
+requires an existing file and exclusive access; Valkey sessions can coexist with other clients.
 The caller coordinates deletion with writers and stops operations before Close.
 Each session closes only its own resources, including on initialization failure.
 No cross-call transaction guarantee, implicit cleanup, archive or deletion policy
-is added. Offline configuration rejects Redis retention above 106750 days so its
+is added. Offline configuration rejects Valkey retention above 106750 days so its
 `(days + 1) * 24h` expiry fits `time.Duration`; bbolt retains calendar-day semantics.
 
 P6-B2 applies deletion policy above this backend boundary: refuse YAML-active IDs
 before opening storage, require a persisted detached ID, delete once via the session,
 and read back before Close and success output. The public backend APIs remain
-policy-free. Redis read-back cannot prevent other writers from recreating data;
+policy-free. Valkey read-back cannot prevent other writers from recreating data;
 failed operations or Close do not guarantee that an attempted deletion was rolled back.
 
 ## bbolt Schema v1
 
 LibreCosta branding does not rename the original format marker, change Schema v1,
-or change Redis's default `fiber:uptime` prefix. P6-B1's version 1
+or change Valkey's default `fiber:uptime` prefix. P6-B1's version 1
 Service Archive format is `librecosta-uptime-service-archive`; it is unrelated to
 the existing bbolt format and does not trigger a data migration.
 

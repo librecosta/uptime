@@ -5,15 +5,15 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/redis/go-redis/v9"
+	valkey "github.com/valkey-io/valkey-go/valkeycompat"
 )
 
 // Migration progress and each index batch share an EXEC. No runtime writer is
 // started until ready; operators must stop older executors during this upgrade.
-func (s *RedisStore) migrate(ctx context.Context) error {
+func (s *ValkeyStore) migrate(ctx context.Context) error {
 	for {
 		ready := false
-		err := s.watch(ctx, func(tx *redis.Tx) error {
+		err := s.watch(ctx, func(tx valkey.Tx) error {
 			fields, err := tx.HMGet(ctx, s.meta, "format", "schema_version", "state", "phase", "cursor", "offset").Result()
 			if err != nil {
 				return err
@@ -26,7 +26,7 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 				if exists != 0 {
 					return ErrInvalid
 				}
-				_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
+				_, err = tx.TxPipelined(ctx, func(p valkey.Pipeliner) error {
 					p.HSet(ctx, s.meta, "format", alertFormat, "schema_version", "1", "state", "migrating", "phase", "incidents", "cursor", "0", "offset", "0")
 					return nil
 				})
@@ -44,11 +44,11 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 				if fields[3] != "done" || fields[4] != "0" || fields[5] != "0" {
 					return ErrInvalid
 				}
-				if err := s.redisIndexCount(ctx, tx); err != nil {
+				if err := s.valkeyIndexCount(ctx, tx); err != nil {
 					return err
 				}
 				ready = true
-				return redisReadCommit(ctx, tx)
+				return valkeyReadCommit(ctx, tx)
 			}
 			if fields[1] != "1" || fields[2] != "migrating" {
 				return ErrInvalid
@@ -90,13 +90,13 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 			if len(values)%2 != 0 {
 				return ErrInvalid
 			}
-			// COUNT is only a Redis hint. Persist an offset into oversized
+			// COUNT is only a Valkey hint. Persist an offset into oversized
 			// batches, while the source hashes remain offline and unchanged.
 			if offset > uint64(len(values)/2) {
 				return ErrInvalid
 			}
 			end := min(uint64(len(values)/2), offset+25)
-			index := make([]redis.Z, 0, end-offset)
+			index := make([]valkey.Z, 0, end-offset)
 			for n := int(offset) * 2; n < int(end)*2; n += 2 {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -109,10 +109,10 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 						return ErrInvalid
 					}
 					activeID, err := tx.HGet(ctx, s.active, i.EndpointID).Result()
-					if err != nil && !errors.Is(err, redis.Nil) {
+					if err != nil && !errors.Is(err, valkey.Nil) {
 						return err
 					}
-					if err := validateLegacyLinks(*i, activeID, func(id string) (*Task, error) { return redisTask(ctx, tx, s.outbox, id) }); err != nil {
+					if err := validateLegacyLinks(*i, activeID, func(id string) (*Task, error) { return valkeyTask(ctx, tx, s.outbox, id) }); err != nil {
 						return err
 					}
 					member, err := historyKey(*i)
@@ -121,7 +121,7 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 					}
 					if phase == "verify" {
 						score, err := tx.ZScore(ctx, s.history, member).Result()
-						if errors.Is(err, redis.Nil) {
+						if errors.Is(err, valkey.Nil) {
 							return ErrInvalid
 						}
 						if err != nil {
@@ -131,10 +131,10 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 							return ErrInvalid
 						}
 					} else {
-						index = append(index, redis.Z{Score: 0, Member: member})
+						index = append(index, valkey.Z{Score: 0, Member: member})
 					}
 				case "active":
-					i, err := redisIncident(ctx, tx, s.incidents, value)
+					i, err := valkeyIncident(ctx, tx, s.incidents, value)
 					if err != nil {
 						return err
 					}
@@ -146,7 +146,7 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 					if err != nil || t.EventID != id || t.Type == Reminder {
 						return ErrInvalid
 					}
-					i, err := redisIncident(ctx, tx, s.incidents, t.IncidentID)
+					i, err := valkeyIncident(ctx, tx, s.incidents, t.IncidentID)
 					if err != nil {
 						return err
 					}
@@ -169,13 +169,13 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 				case "outbox":
 					phase = "verify"
 				case "verify":
-					if err := s.redisIndexCount(ctx, tx); err != nil {
+					if err := s.valkeyIndexCount(ctx, tx); err != nil {
 						return err
 					}
 					phase, version, state = "done", "2", "ready"
 				}
 			}
-			_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
+			_, err = tx.TxPipelined(ctx, func(p valkey.Pipeliner) error {
 				if len(index) > 0 {
 					p.ZAdd(ctx, s.history, index...)
 				}
@@ -193,7 +193,7 @@ func (s *RedisStore) migrate(ctx context.Context) error {
 	}
 }
 
-func (s *RedisStore) redisIndexCount(ctx context.Context, tx *redis.Tx) error {
+func (s *ValkeyStore) valkeyIndexCount(ctx context.Context, tx valkey.Tx) error {
 	count, err := tx.ZCard(ctx, s.history).Result()
 	if err != nil {
 		return err

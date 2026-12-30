@@ -3,11 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/gofiber/contrib/v3/uptime"
 	"os"
 
-	"github.com/gofiber/contrib/v3/uptime"
 	uptimestorage "github.com/gofiber/contrib/v3/uptime/storage"
 	"github.com/librecosta/uptime/internal/config"
+	"github.com/librecosta/uptime/internal/history"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -20,7 +21,7 @@ type ServiceStorage struct {
 }
 
 // OpenServiceStorage accepts normalized configuration and opens only its selected
-// storage. bbolt requires an existing database and exclusive file access; Redis
+// storage. bbolt requires an existing database and exclusive file access; Valkey
 // initialization adds a five-second deadline to the caller's context.
 // Context cancellation cannot forcibly interrupt all underlying disk/network I/O.
 // The caller owns the result and must Close it after all operations have stopped.
@@ -52,18 +53,19 @@ func newServiceStorage(ctx context.Context, retention config.CalendarDays, resou
 		return nil, safeError("cannot initialize service storage", err)
 	}
 	var store uptimestorage.Store = resources.bbolt
-	if resources.kind == config.StorageRedis {
-		initCtx, cancel := context.WithTimeout(ctx, redisStartupTimeout)
+	if resources.kind == config.StorageValkey {
+		initCtx, cancel := context.WithTimeout(ctx, valkeyStartupTimeout)
 		defer cancel()
-		var err error
-		store, err = uptime.NewRedisStore(initCtx, uptime.RedisStoreConfig{
-			Store: resources.redis, StorageKeyPrefix: resources.keyPrefix, RetentionDays: int(retention),
-		})
+		if retention < 0 || retention > 106750 {
+			return nil, uptime.ErrRetentionDaysOverflow
+		}
+		store = history.New(resources.valkeyClient, resources.keyPrefix, int(retention))
+		err := errors.Join(resources.Ping(initCtx), initCtx.Err())
 		if err != nil {
-			return nil, safeError("cannot initialize Redis service storage", err)
+			return nil, safeError("cannot initialize Valkey service storage", err)
 		}
 		if err := initCtx.Err(); err != nil {
-			return nil, safeError("cannot initialize Redis service storage", err)
+			return nil, safeError("cannot initialize Valkey service storage", err)
 		}
 	}
 	return &ServiceStorage{store: store, resources: resources}, nil
@@ -96,8 +98,10 @@ func (s *ServiceStorage) RemoveService(ctx context.Context, id string) error {
 		return safeError("cannot remove service", err)
 	}
 	var err error
-	if s.resources.kind == config.StorageRedis {
-		err = uptime.RemoveService(ctx, s.resources.redis, s.resources.keyPrefix, id)
+	if s.resources.kind == config.StorageValkey {
+		if err = s.resources.Ping(ctx); err == nil {
+			err = history.New(s.resources.valkeyClient, s.resources.keyPrefix, 0).RemoveService(ctx, id)
+		}
 	} else {
 		err = s.resources.bbolt.RemoveService(ctx, id)
 	}
@@ -105,7 +109,7 @@ func (s *ServiceStorage) RemoveService(ctx context.Context, id string) error {
 }
 
 // Close releases this session's resources once. It must follow all queries and
-// deletions; Redis closes its borrowed Fiber handle before its owned client.
+// deletions; Valkey closes its owned client.
 func (s *ServiceStorage) Close() error {
 	return safeError("cannot close service storage", s.resources.Close())
 }

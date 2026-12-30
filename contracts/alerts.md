@@ -80,21 +80,21 @@ configuration and a single delivery worker. There is no management API.
   validate metadata and accessed records. bbolt transactions provide locking and
   rollback across incident/index/tasks. Close is idempotent; callers stop use
   before closing. Contexts do not promise to interrupt file locking or disk I/O.
-- Redis borrows a caller-owned standalone `*redis.Client` in the selected database.
+- Valkey borrows a caller-owned standalone `valkey.Cmdable` in the selected database.
   The caller closes it after use. Construction performs no I/O. The caller supplies
   a deployment prefix; `<prefix>:alerts:v1:{incidents,active,outbox,meta}` hashes
   and the `history` sorted set are accessed. These names are independent of
   Uptime's native key schema; no
   monitoring key, other namespace, or global reset operation is used.
-- Redis WATCH checks the incident, active index, key types, and task identities;
-  MULTI/EXEC commits all changes. Type checks happen under WATCH because Redis
+- Valkey WATCH checks the incident, active index, key types, and task identities;
+  MULTI/EXEC commits all changes. Type checks happen under WATCH because Valkey
   does not roll back runtime command errors. Conditional conflicts retry at most
   32 times; network errors are returned for reconciliation, not blindly retried
   by this core. Atomic active reads also verify the watched index/record snapshot.
   WATCH does not isolate intermediate reads: logical validation errors are checked
   with a read-only EXEC before returning, so concurrently invalidated conditions
   retry rather than falsely reporting a stable conflict or corrupt record.
-  Server durability still depends on the operator's Redis persistence settings.
+  Server durability still depends on the operator's Valkey persistence settings.
 - No alert key has an application TTL. Active incidents and PENDING tasks remain
   until a future explicit policy exists. B1 performs no cleanup, retention sweep,
   implicit endpoint deletion, or archival. Future retention must preserve active
@@ -125,7 +125,7 @@ configuration and a single delivery worker. There is no management API.
   this supplies a deadline even to client I/O already in flight at shutdown.
 - Enabled bbolt alerts use `alerts.db` beside the selected monitoring file.
   Identical paths and existing file aliases are rejected, never shared or migrated.
-  Redis alerts borrow the already-owned standalone client, database, and deployment
+  Valkey alerts borrow the already-owned standalone client, database, and deployment
   prefix. A startup migration/check rejects incompatible alert key types; transition
   validation remains transactional. No second client/pool is created for alerts.
 - Alert persistence and the worker are initialized before `uptime.New`, which may
@@ -192,7 +192,7 @@ configuration and a single delivery worker. There is no management API.
   skip FinishedAt is the later of recovery OccurredAt and DOWN FinishedAt.
   Other channels and incidents are unaffected. Missing/corrupt dependencies
   reject the whole write without partial incident or task updates.
-- bbolt uses one Update transaction. Redis reads under existing WATCH and commits
+- bbolt uses one Update transaction. Valkey reads under existing WATCH and commits
   an outcome plus dependent skip in one HSET inside MULTI/EXEC; recovery creation
   uses the existing incident transaction and watches the same hashes. Both event
   creation orders and racing writes therefore follow identical conditional rules.
@@ -201,9 +201,9 @@ configuration and a single delivery worker. There is no management API.
   1..100. Each call evaluates at most Limit scanned records and returns at most
   Limit eligible tasks. Pages can be empty with a nonempty NextCursor; callers
   must finish the pass and use the same Now. bbolt traverses EventID key order;
-  Redis uses HSCAN with COUNT and a batch offset, never new HGetAll queries.
-  Redis COUNT is a server hint, so a larger raw response is resumed across pages;
-  it is not a hard bound on Redis response bytes. Pages have no cross-call snapshot
+  Valkey uses HSCAN with COUNT and a batch offset, never new HGetAll queries.
+  Valkey COUNT is a server hint, so a larger raw response is resumed across pages;
+  it is not a hard bound on Valkey response bytes. Pages have no cross-call snapshot
   or ordering guarantee across backends. Concurrent writes/rehashing can repeat or
   displace records; later passes start at an empty cursor. A page is advisory,
   never a reservation, and RecordOutcome must recheck conditions.
@@ -321,7 +321,7 @@ configuration and a single delivery worker. There is no management API.
   and a crash can lose an unrecorded in-memory Outcome. A later attempt may repeat
   that message; Generic Webhook receivers should deduplicate stable EventID.
   SENT means adapter acknowledgement, not a human seeing it. One alert executor
-  must own each bbolt file/Redis namespace; no claims, leases or distributed
+  must own each bbolt file/Valkey namespace; no claims, leases or distributed
   arbitration are implemented. Back up alerts.db alongside monitoring history
   while stopped. No schema, TTL or cleanup policy changes accompany C3.
 
@@ -333,7 +333,7 @@ disabled. Restore both with service ownership and mode 0600; do not mix snapshot
 or leave a newer alert file beside restored monitoring history. The monitoring
 schema is unchanged; alert Schema v2 migration is described below.
 No automatic backup or retention task is added.
-Redis uses `<monitoring prefix>:alerts:v1:` in the configured database; Redis's
+Valkey uses `<monitoring prefix>:alerts:v1:` in the configured database; Valkey's
 own coordinated RDB/AOF backup must include monitoring and alert state together.
 External stop budgets must allow separate shutdown, drain and outcome-recording
 timeouts before storage closure. The deployment examples allow 45s for the default
@@ -399,24 +399,24 @@ These in-process alerts cannot detect the monitor's complete process failure.
 ## Alert Schema v2 migration and history
 
 - Stop all alert executors and back up before upgrading. With bbolt, preserve
-  uptime.db and alerts.db together while stopped. Redis backups must include the
+  uptime.db and alerts.db together while stopped. Valkey backups must include the
   complete configured monitoring/alert namespace using the operator's RDB/AOF plan.
   Start one upgraded executor only. There is no rolling multi-version migration.
 - New bbolt files start at v2. A recognized v1 file validates incidents, active
   references and all tasks/receipts, backfills `incidents_by_time` and writes v2 in
   one Update. Failure rolls back the index and version; original JSON is unchanged.
   No change is made to uptime.db. Unknown versions/format/corruption are refused.
-- Redis retains its three hashes and `:alerts:v1:` key namespace. `meta` records
+- Valkey retains its three hashes and `:alerts:v1:` key namespace. `meta` records
   format, schema_version, state, phase, HSCAN cursor and batch offset; `history`
   is a score-zero ZSET. Each batch validates at most 25 source records and commits
-  index/progress in one watched EXEC. Redis COUNT is a hint; oversized responses
+  index/progress in one watched EXEC. Valkey COUNT is a hint; oversized responses
   resume by saved offset. Incident/active/outbox validation and index verification
   complete before v2 Ready.
   An interruption resumes on the next startup; repeated index writes are idempotent.
   All five key types are checked under WATCH before writes, since EXEC does not
   roll back command type errors. No new key has a TTL. Legacy JSON is not rewritten.
 - Migration is synchronous before workers/probing start, and uses the existing
-  Redis startup deadline. Large datasets may need another startup to resume saved
+  Valkey startup deadline. Large datasets may need another startup to resume saved
   progress. Do not run old writers or downgrade in place after migration. To roll
   back, stop the process and restore the complete pre-upgrade backup with the old
   binary; never delete migration metadata/indexes or mix database snapshots.
@@ -424,8 +424,8 @@ These in-process alerts cannot detect the monitor's complete process failure.
   descending. Limit defaults to 20 and is capped at 50. An opaque, versioned cursor
   is an exclusive keyset anchor, bounded to 1024 bytes. Index keys are fixed UTC
   nanosecond timestamps plus NUL plus hex-encoded ID (IDs at most 256 bytes).
-  bbolt traverses the time bucket backwards; Redis uses score-zero reverse BYLEX.
-  Neither loads/sorts the table. Redis history requires a completed Check/Ready
+  bbolt traverses the time bucket backwards; Valkey uses score-zero reverse BYLEX.
+  Neither loads/sorts the table. Valkey history requires a completed Check/Ready
   schema and never initiates migration from a query. Each returned row must match
   its index; missing or
   corrupt records are errors, never silently omitted. Pages are not a cross-call
@@ -455,8 +455,8 @@ These in-process alerts cannot detect the monitor's complete process failure.
   order (DOWN, issued reminders, then recovery), with frozen sorted channels within
   each event. Read only the requested tasks, at most 50, without Outbox/HGETALL or
   additional indexes. Missing/corrupt expected tasks fail the page, never disappear.
-- Each detail page reads incident/tasks in one bbolt View or validated Redis WATCH
-  read-only EXEC. Concurrent recovery/outcomes retry the Redis snapshot. No schema,
+- Each detail page reads incident/tasks in one bbolt View or validated Valkey WATCH
+  read-only EXEC. Concurrent recovery/outcomes retry the Valkey snapshot. No schema,
   key, migration or persistent value is changed. Separate pages/refreshes may see
   later updates; pagination is not a reservation or cross-request snapshot.
 - API projections contain only incident/endpoint identities, current display name
@@ -472,7 +472,7 @@ These in-process alerts cannot detect the monitor's complete process failure.
 
 One alert executor is supported. The engine serializes its calls; both stores
 protect concurrent conditional operations, but this is not leader election,
-leases, voting, a probe scheduler, or a delivery guarantee. Shared Redis writers
+leases, voting, a probe scheduler, or a delivery guarantee. Shared Valkey writers
 must be coordinated externally. Management APIs, additional channel protocols,
 distributed execution and retention scheduling remain outside C3.
 
@@ -481,11 +481,11 @@ includes the alert package and runtime adapter. Runtime tests include real local
 HTTP probes, bounded ingress/gaps, store faults/reconciliation, restart and shutdown
 draining. C1 exercises shared backend delivery rules, bounded pagination,
 conditional races, retry exhaustion, legacy records, reopen and uncertain-result
-reconciliation; bbolt rollback tests use real temporary databases. Real Redis tests
-use `UPTIME_TEST_REDIS_URL` and unique
+reconciliation; bbolt rollback tests use real temporary databases. Real Valkey tests
+use `UPTIME_TEST_VALKEY_URL` and unique
 owned prefixes, skip explicitly without that variable, and delete only their
-known keys. The existing Redis integration CI job runs them alongside app tests.
-Report skipped Redis checks separately from actual integration passes.
+known keys. The existing Valkey integration CI job runs them alongside app tests.
+Report skipped Valkey checks separately from actual integration passes.
 
 C2 tests use fixed clocks, local HTTP/TLS servers and injected RoundTrippers,
 never real external notification services. They cover payloads, stable identity,
@@ -496,7 +496,7 @@ package with the race detector when changing its shared client behavior.
 C3 adds offline channel/routing validation, real local probe-to-Webhook delivery
 with both backends, deterministic worker scans/backoff/exhaustion, empty/resumed
 pages, uncertain-outcome reconciliation, missing channels, restart, per-bot limits
-and cancellation/close ordering. Redis tests include a forced recovery between
+and cancellation/close ordering. Valkey tests include a forced recovery between
 watched reads; empty active hashes may be absent (`TTL == -2`), but existing
 incident/outbox hashes must report no TTL (`-1`). Real integration is required
-to accept Redis changes; a skip is not a pass.
+to accept Valkey changes; a skip is not a pass.

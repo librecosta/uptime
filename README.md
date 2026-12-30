@@ -15,7 +15,7 @@ or Windows `.zip` into a new directory. No Go installation is needed.
 
 From the extracted directory, copy the example and edit `uptime.yaml` to set the
 endpoints you want to monitor before validating and starting the service.
-The example needs no Redis, TLS, or authentication environment variables.
+The example needs no Valkey, TLS, or authentication environment variables.
 
 **Linux / macOS:**
 
@@ -63,7 +63,7 @@ as `uptime.yaml`. Use `uptime` in place of `./uptime` below. Go installs retain
   expected status codes.
 - A status dashboard and JSON API, with current availability and daily history.
 - Configurable retention, dashboard history window, and timezone.
-- Local bbolt persistence or optional Redis storage.
+- Local bbolt persistence or optional Valkey storage.
 - Native HTTPS and optional single-user Basic Auth for the dashboard and API.
 - Health endpoints and CLI commands to list services, export history, and remove
   retired services explicitly.
@@ -95,10 +95,10 @@ For all fields and validation rules, see the
 | Backend | When to use it |
 | --- | --- |
 | `bbolt` (default) | A local database file with no external service. One process owns the file at a time. |
-| `redis` | An existing Redis server, with a configured database and key prefix. Each monitor still runs its own probes. |
+| `valkey` | An existing Valkey server, with a configured database and key prefix. Each monitor still runs its own probes. |
 
-To use Redis, set `storage.type` to `redis` and provide `UPTIME_REDIS_URL` for the
-example's `storage.redis.url`. Variables in inactive storage branches are ignored,
+To use Valkey, set `storage.type` to `valkey` and provide `UPTIME_VALKEY_URL` for the
+example's `storage.valkey.state.url`. Variables in inactive storage branches are ignored,
 as are TLS/Auth variables while those features are disabled.
 Switching backends does **not** migrate existing history.
 
@@ -138,7 +138,9 @@ optionally select `alert_channels` for each endpoint. Omission selects all chann
 `[]` sends none. The consecutive failure threshold defaults to three. Restart to
 apply configuration changes.
 
-Run **one alert executor per database/Redis prefix**. Incidents and delivery tasks
+For existing external storage, stop writers and preserve the complete monitor prefix, history, incident indexes and pending alert outbox before switching. Verify restoration on an isolated instance. Never cold-start a populated monitoring database. Use dedicated persistent Valkey State storage with no eviction.
+
+Run **one alert executor per database/Valkey prefix**. Incidents and delivery tasks
 persist separately from monitoring history: bbolt uses a sibling `alerts.db`, which
 must be included in offline backups. Delivery uses at-least-once semantics with up
 to ten attempts; crashes or uncertain responses can cause duplicate messages, and
@@ -169,7 +171,7 @@ guides cover backup and restore before the alert storage upgrade.
 ## Service Management
 
 **Stop `serve` before using any service command with bbolt.** The database must
-already exist. Redis supports online queries, but an export is not a transactional
+already exist. Valkey supports online queries, but an export is not a transactional
 snapshot across queries.
 
 From the directory containing your binary and configuration, list services and
@@ -197,7 +199,7 @@ still writing that ID. Then explicitly remove the stored service:
 
 Removal permanently deletes its history, with no confirmation prompt or automatic
 export. IDs still in the current YAML and unknown stored IDs are rejected. Shared
-Redis writers must be coordinated; detached status does not prove they have stopped.
+Valkey writers must be coordinated; detached status does not prove they have stopped.
 Maintenance commands accept explicit `endpoints: []` after the last endpoint is
 retired; `serve` and `config check` still require at least one endpoint.
 

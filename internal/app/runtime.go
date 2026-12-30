@@ -24,8 +24,8 @@ func (s *Server) Run(ctx context.Context) (result error) {
 		return nil
 	}
 	backend := "bbolt"
-	if s.cfg.Storage.Type == config.StorageRedis {
-		backend = "Redis"
+	if s.cfg.Storage.Type == config.StorageValkey {
+		backend = "Valkey"
 	}
 	store, err := s.deps.openStorage(s.cfg.Storage)
 	if err != nil {
@@ -35,8 +35,8 @@ func (s *Server) Run(ctx context.Context) (result error) {
 	defer func() { result = errors.Join(result, safeError("cannot close "+backend+" storage", store.Close())) }()
 	pingCtx := ctx
 	var cancelPing context.CancelFunc
-	if store.kind == config.StorageRedis {
-		pingCtx, cancelPing = context.WithTimeout(ctx, redisStartupTimeout)
+	if store.kind == config.StorageValkey {
+		pingCtx, cancelPing = context.WithTimeout(ctx, valkeyStartupTimeout)
 	}
 	err = store.Ping(pingCtx)
 	if cancelPing != nil {

@@ -19,8 +19,8 @@ type StorageType string
 const (
 	// StorageBbolt selects an embedded database with exclusive file access.
 	StorageBbolt StorageType = "bbolt"
-	// StorageRedis selects Fiber Uptime's native Redis persistence.
-	StorageRedis StorageType = "redis"
+	// StorageValkey selects Fiber Uptime's native Valkey persistence.
+	StorageValkey StorageType = "valkey"
 )
 
 // CalendarDays is a positive calendar-day span, not a multiple of 24 hours.
@@ -57,18 +57,18 @@ type TLSConfig struct {
 
 // StorageConfig contains exactly one non-nil backend configuration, selected by Type.
 type StorageConfig struct {
-	Type  StorageType
-	Bbolt *BboltConfig
-	Redis *RedisConfig
+	Type   StorageType
+	Bbolt  *BboltConfig
+	Valkey *ValkeyConfig
 }
 
 // BboltConfig selects a database path relative to the process working directory
 // when not absolute. Runtime use may create it; maintenance requires it to exist.
 type BboltConfig struct{ Path string }
 
-// RedisConfig selects the database and namespace. URL may contain credentials and
+// ValkeyConfig selects the database and namespace. URL may contain credentials and
 // must not be logged. Shared persistence does not coordinate monitoring workers.
-type RedisConfig struct {
+type ValkeyConfig struct {
 	URL       *url.URL
 	KeyPrefix string
 }
@@ -76,7 +76,7 @@ type RedisConfig struct {
 // UptimeConfig separates probe timing, history retention and dashboard presentation.
 type UptimeConfig struct {
 	Interval  time.Duration  // Default probe interval, also used when stored metadata lacks one.
-	Retention CalendarDays   // Stored history horizon; Redis additionally limits its expiry duration.
+	Retention CalendarDays   // Stored history horizon; Valkey additionally limits its expiry duration.
 	Window    CalendarDays   // Dashboard range, no greater than Retention; does not bound exports.
 	Timezone  *time.Location // Calendar-day boundaries, including daylight saving transitions.
 }

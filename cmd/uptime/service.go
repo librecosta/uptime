@@ -20,7 +20,7 @@ const serviceHelp = `Usage:
 
 List or export history, or permanently remove a detached service.
 bbolt requires an existing database and offline access (stop serve first).
-Redis queries can run online but do not provide a snapshot across calls.
+Valkey queries can run online but do not provide a snapshot across calls.
 Before removal, update or stop every monitor writing the old ID.
 
 Options:
@@ -59,7 +59,7 @@ const removeHelp = `Usage:
   uptime service remove <id> [--config PATH]
 
 Permanently remove a stored service and its history only when absent from YAML endpoints.
-Stop serve before bbolt maintenance. For shared Redis, update or stop all monitors
+Stop serve before bbolt maintenance. For shared Valkey, update or stop all monitors
 writing the old ID first; other writers can recreate records. No automatic export.
 
 Options:
@@ -156,7 +156,7 @@ func runService(ctx context.Context, args []string, stdout, stderr io.Writer, op
 	}
 	if options.command == "remove" {
 		// Refuse current YAML IDs before even opening storage, including IDs
-		// that have never been persisted. This is not a lock on Redis writers.
+		// that have never been persisted. This is not a lock on Valkey writers.
 		if err := service.CheckDetached(options.id, configuredServiceIDs(cfg)); err != nil {
 			return diagnostic(stderr, "service: "+err.Error(), 1)
 		}

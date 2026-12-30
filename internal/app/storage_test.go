@@ -13,21 +13,20 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	fiberredis "github.com/gofiber/storage/redis/v3"
 	"github.com/librecosta/uptime/internal/config"
-	"github.com/redis/go-redis/v9"
+	valkey "github.com/valkey-io/valkey-go/valkeycompat"
 )
 
-// Only health/lifecycle commands are substituted; no Redis persistence engine
-// is emulated. Persistence behavior is covered by opt-in real Redis tests.
+// Only health/lifecycle commands are substituted; no Valkey persistence engine
+// is emulated. Persistence behavior is covered by opt-in real Valkey tests.
 type pingClient struct {
-	redis.UniversalClient
+	valkey.Cmdable
 	ping        func(context.Context) error
 	closeClient func() error
 }
 
-func (c *pingClient) Ping(ctx context.Context) *redis.StatusCmd {
-	cmd := redis.NewStatusCmd(ctx)
+func (c *pingClient) Ping(ctx context.Context) *valkey.StatusCmd {
+	cmd := new(valkey.StatusCmd)
 	cmd.SetVal("PONG")
 	if c.ping != nil {
 		cmd.SetErr(c.ping(ctx))
@@ -40,42 +39,39 @@ func (c *pingClient) Close() error {
 	}
 	return nil
 }
-func wrapRedis(client redis.UniversalClient) *runtimeStorage {
-	return &runtimeStorage{kind: config.StorageRedis, redis: fiberredis.NewFromConnection(client), redisClient: client, keyPrefix: "test:uptime"}
+func wrapValkey(client *pingClient) *runtimeStorage {
+	return &runtimeStorage{kind: config.StorageValkey, closeValkey: client.Close, valkeyClient: client, keyPrefix: "test:uptime"}
 }
-func redisTestConfig(t *testing.T) config.Config {
+func valkeyTestConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := testConfig(t, "http://never-resolves.invalid")
-	cfg.Storage = config.StorageConfig{Type: config.StorageRedis, Redis: &config.RedisConfig{URL: &url.URL{Scheme: "redis", Host: "never-resolves.invalid"}, KeyPrefix: "test:uptime"}}
+	cfg.Storage = config.StorageConfig{Type: config.StorageValkey, Valkey: &config.ValkeyConfig{URL: &url.URL{Scheme: "valkey", Host: "never-resolves.invalid"}, KeyPrefix: "test:uptime"}}
 	return cfg
 }
 
-func TestRedisStorageMappingAndOwnership(t *testing.T) {
+func TestValkeyStorageMappingAndOwnership(t *testing.T) {
 	closeErr := errors.New("injected close error")
 	var closes atomic.Int32
 	client := &pingClient{}
-	store := wrapRedis(client)
+	store := wrapValkey(client)
 	client.closeClient = func() error {
 		closes.Add(1)
-		if _, err := store.redis.Get("unused"); !errors.Is(err, fiberredis.ErrClosed) {
-			t.Error("client closed before Fiber handle")
-		}
 		return closeErr
 	}
-	cfg := redisTestConfig(t)
+	cfg := valkeyTestConfig(t)
 	u := buildUptimeConfig(fiber.New(), store, cfg)
-	if u.Storage != nil || u.Store != store.redis || u.StorageKeyPrefix != store.keyPrefix || u.ServiceID != "" || u.ServiceName != "" || u.ServiceDescription != "" {
-		t.Fatal("Redis mapping")
+	if u.Storage == nil || u.Store != nil || u.StorageKeyPrefix != "" || u.ServiceID != "" || u.ServiceName != "" || u.ServiceDescription != "" {
+		t.Fatal("Valkey mapping")
 	}
 	// Switching the mapping cannot leave an inactive branch behind.
 	b := wrapBbolt(&testStore{})
 	b.applyToUptime(&u)
 	if u.Storage != b.bbolt || u.Store != nil || u.StorageKeyPrefix != "" {
-		t.Fatal("Redis branch retained in bbolt mapping")
+		t.Fatal("Valkey branch retained in bbolt mapping")
 	}
 	store.applyToUptime(&u)
-	if u.Storage != nil || u.Store != store.redis {
-		t.Fatal("bbolt branch retained in Redis mapping")
+	if u.Storage == nil || u.Store != nil {
+		t.Fatal("bbolt branch retained in Valkey mapping")
 	}
 	var wg sync.WaitGroup
 	for range 4 {
@@ -91,46 +87,37 @@ func TestRedisStorageMappingAndOwnership(t *testing.T) {
 	}
 }
 
-func TestRedisClientOptions(t *testing.T) {
-	cfg := redisTestConfig(t)
-	u, err := url.Parse("rediss://user:SECRET@never-resolves.invalid:6380/3?read_timeout=2s")
+func TestValkeyClientOptions(t *testing.T) {
+	cfg := valkeyTestConfig(t)
+	u, err := url.Parse("valkeys://user:SECRET@never-resolves.invalid:6380/3")
 	must(t, err)
-	cfg.Storage.Redis.URL = u
-	store, err := openStorage(cfg.Storage)
+	cfg.Storage.Valkey.URL = u
+	opts, err := stateOptions(cfg.Storage.Valkey.URL.String())
 	must(t, err)
-	defer store.Close()
-	client, ok := store.redisClient.(*redis.Client)
-	if !ok {
-		t.Fatal("expected owned go-redis client")
-	}
-	opts := client.Options()
-	if !opts.ContextTimeoutEnabled || opts.DB != 3 || opts.Username != "user" || opts.Password != "SECRET" || opts.ReadTimeout != 2*time.Second || opts.TLSConfig == nil {
-		t.Fatal("parsed Redis client options lost")
-	}
-	if store.redis.Conn() != client {
-		t.Fatal("Fiber storage does not borrow the owned client")
+	if !opts.DisableRetry || !opts.DisableCache || !opts.ForceSingleClient || opts.SelectDB != 3 || opts.Username != "user" || opts.Password != "SECRET" || opts.TLSConfig == nil {
+		t.Fatal("invalid state options")
 	}
 }
 
 func TestStoragePreflight(t *testing.T) {
-	for _, kind := range []config.StorageType{config.StorageBbolt, config.StorageRedis} {
+	for _, kind := range []config.StorageType{config.StorageBbolt, config.StorageValkey} {
 		for _, outcome := range []string{"failure", "deadline", "cancel", "cancel with cleanup error"} {
 			t.Run(string(kind)+"/"+outcome, func(t *testing.T) {
 				cfg := testConfig(t, "http://never-resolves.invalid")
-				if kind == config.StorageRedis {
-					cfg = redisTestConfig(t)
+				if kind == config.StorageValkey {
+					cfg = valkeyTestConfig(t)
 				}
 				s, err := New(cfg)
 				must(t, err)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				cause := errors.New("redis://user:SECRET@host")
+				cause := errors.New("valkey://user:SECRET@host")
 				closeErr := errors.New("close SECRET")
 				closed := false
 				ping := func(pingCtx context.Context) error {
 					deadline, hasDeadline := pingCtx.Deadline()
-					if kind == config.StorageRedis && (!hasDeadline || time.Until(deadline) <= 0 || time.Until(deadline) > redisStartupTimeout) {
-						t.Error("Redis preflight missing 5s context")
+					if kind == config.StorageValkey && (!hasDeadline || time.Until(deadline) <= 0 || time.Until(deadline) > valkeyStartupTimeout) {
+						t.Error("Valkey preflight missing 5s context")
 					}
 					if outcome == "deadline" {
 						return context.DeadlineExceeded
@@ -149,8 +136,8 @@ func TestStoragePreflight(t *testing.T) {
 					return nil
 				}
 				s.deps.openStorage = func(config.StorageConfig) (*runtimeStorage, error) {
-					if kind == config.StorageRedis {
-						return wrapRedis(&pingClient{ping: ping, closeClient: closeFn}), nil
+					if kind == config.StorageValkey {
+						return wrapValkey(&pingClient{ping: ping, closeClient: closeFn}), nil
 					}
 					return wrapBbolt(&testStore{ping: ping, closeStore: closeFn}), nil
 				}
@@ -186,8 +173,8 @@ func TestStoragePreflight(t *testing.T) {
 	}
 }
 
-func TestRedisAlreadyCanceled(t *testing.T) {
-	s, err := New(redisTestConfig(t))
+func TestValkeyAlreadyCanceled(t *testing.T) {
+	s, err := New(valkeyTestConfig(t))
 	must(t, err)
 	s.deps.openStorage = func(config.StorageConfig) (*runtimeStorage, error) {
 		t.Error("storage constructed")
@@ -201,7 +188,7 @@ func TestRedisAlreadyCanceled(t *testing.T) {
 	}
 }
 
-func TestRedisReadinessRecovery(t *testing.T) {
+func TestValkeyReadinessRecovery(t *testing.T) {
 	var fail atomic.Bool
 	client := &pingClient{ping: func(ctx context.Context) error {
 		deadline, ok := ctx.Deadline()
@@ -213,7 +200,7 @@ func TestRedisReadinessRecovery(t *testing.T) {
 		}
 		return nil
 	}}
-	s := &Server{app: fiber.New(), store: wrapRedis(client)}
+	s := &Server{app: fiber.New(), store: wrapValkey(client)}
 	s.registerHealth()
 	s.ready.Store(true)
 	for _, failed := range []bool{false, true, false} {

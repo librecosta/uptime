@@ -12,56 +12,51 @@ import (
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
+	vk "github.com/valkey-io/valkey-go"
+	valkey "github.com/valkey-io/valkey-go/valkeycompat"
 )
 
 // Use the existing opt-in URL and an owned prefix; never clear a database.
-func alertRedis(t *testing.T) (*RedisStore, *redis.Client) {
+func alertValkey(t *testing.T) (*ValkeyStore, valkey.Cmdable) {
 	t.Helper()
-	value := os.Getenv("UPTIME_TEST_REDIS_URL")
+	value := os.Getenv("UPTIME_TEST_VALKEY_URL")
 	if value == "" {
-		t.Skip("UPTIME_TEST_REDIS_URL not configured")
+		t.Skip("UPTIME_TEST_VALKEY_URL not configured")
 	}
-	opts, err := redis.ParseURL(value)
-	if err != nil {
-		t.Fatal("invalid Redis integration URL")
-	}
-	opts.ContextTimeoutEnabled = true
-	opts.MaxRetries = -1
-	client := redis.NewClient(opts)
+	client := integrationClient(t)
 	prefix := "librecosta:test:" + rand.Text()
-	s, err := NewRedisStore(client, prefix)
+	s, err := NewValkeyStore(client, prefix)
 	must(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		// Every key created by this fixture is known; no scan or global reset.
 		must(t, client.Del(ctx, s.incidents, s.active, s.outbox, s.history, s.meta, prefix+":monitor").Err())
-		must(t, client.Close())
+		client.Client().Close()
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := client.Ping(ctx).Err(); err != nil {
-		t.Fatal("Redis integration instance unavailable")
+		t.Fatal("Valkey integration instance unavailable")
 	}
 	must(t, s.Check(ctx))
 	return s, client
 }
 
-func TestRedisIntegrationAlerts(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationAlerts(t *testing.T) {
+	s, client := alertValkey(t)
 	exerciseStore(t, s)
 	ctx := context.Background()
 	for _, key := range []string{s.incidents, s.active, s.outbox} {
 		ttl, err := client.TTL(ctx, key).Result()
 		must(t, err)
-		// Redis deletes a hash when its final field is removed. Only the empty
+		// Valkey deletes a hash when its final field is removed. Only the empty
 		// active index may be absent; durable incidents/tasks must still exist.
 		if ttl != -1 && !(key == s.active && ttl == -2) {
 			t.Fatalf("durable alert key has TTL %v", ttl)
 		}
 	}
-	other, _ := alertRedis(t)
+	other, _ := alertValkey(t)
 	if i, err := other.Active(ctx, "race"); err != nil || i != nil {
 		t.Fatal("prefix isolation failed")
 	}
@@ -80,26 +75,26 @@ func TestRedisIntegrationAlerts(t *testing.T) {
 		t.Fatal("changed monitoring key")
 	}
 	// Reconstructing the store and engine must restore FIRING without memory.
-	reopened, err := NewRedisStore(client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+	reopened, err := NewValkeyStore(s.client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 	must(t, err)
 	e, err := NewEngine(reopened, nil)
 	must(t, err)
 	state, err := e.Observe(ctx, Observation{EndpointID: "isolated", CheckedAt: testTime.Add(3 * time.Second), Success: true}, Policy{ChannelIDs: []string{"new"}})
 	must(t, err)
 	if state != Healthy {
-		t.Fatal("Redis firing recovery failed")
+		t.Fatal("Valkey firing recovery failed")
 	}
 }
 
-func TestRedisIntegrationAlertsAtomicFailure(t *testing.T) {
+func TestValkeyIntegrationAlertsAtomicFailure(t *testing.T) {
 	// Mark the whole integration test skipped when no explicit instance exists.
-	if os.Getenv("UPTIME_TEST_REDIS_URL") == "" {
-		t.Skip("UPTIME_TEST_REDIS_URL not configured")
+	if os.Getenv("UPTIME_TEST_VALKEY_URL") == "" {
+		t.Skip("UPTIME_TEST_VALKEY_URL not configured")
 	}
 	ctx := context.Background()
 	for _, kind := range []EventType{Down, Recovered} {
 		t.Run(string(kind), func(t *testing.T) {
-			s, client := alertRedis(t)
+			s, client := alertValkey(t)
 			i := testIncident("atomic", "api")
 			if kind == Recovered {
 				_, err := s.Apply(ctx, Transition{Down, i})
@@ -135,35 +130,86 @@ type interleavedRecovery struct {
 	recover   func() error
 }
 
-func (h *interleavedRecovery) DialHook(next redis.DialHook) redis.DialHook { return next }
-func (h *interleavedRecovery) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return next
-}
-func (h *interleavedRecovery) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
-	return func(ctx context.Context, cmd redis.Cmder) error {
-		if cmd.Name() == "hget" && len(cmd.Args()) > 1 && cmd.Args()[1] == h.activeKey && h.once.CompareAndSwap(false, true) {
-			if err := h.recover(); err != nil {
-				return err
-			}
-		}
-		return next(ctx, cmd)
-	}
+func integrationClient(t *testing.T) valkey.Cmdable {
+	t.Helper()
+	o, err := vk.ParseURL(os.Getenv("UPTIME_TEST_VALKEY_URL"))
+	must(t, err)
+	o.ForceSingleClient, o.DisableCache, o.DisableRetry = true, true, true
+	raw, err := vk.NewClient(o)
+	must(t, err)
+	return valkey.NewAdapter(raw)
 }
 
-func TestRedisIntegrationRecoveryTornRead(t *testing.T) {
-	s, client := alertRedis(t)
+type faultClient struct {
+	valkey.Cmdable
+	recovery *interleavedRecovery
+	loss     *lostExecReply
+	scan     string
+}
+type faultTx struct {
+	valkey.Tx
+	fault *faultClient
+}
+
+func (c *faultClient) Watch(ctx context.Context, fn func(valkey.Tx) error, keys ...string) error {
+	return c.Cmdable.Watch(ctx, func(tx valkey.Tx) error { return fn(&faultTx{tx, c}) }, keys...)
+}
+
+func (x *faultTx) HGet(ctx context.Context, key, field string) *valkey.StringCmd {
+	if h := x.fault.recovery; h != nil && key == h.activeKey && h.once.CompareAndSwap(false, true) {
+		if err := h.recover(); err != nil {
+			cmd := new(valkey.StringCmd)
+			cmd.SetErr(err)
+			return cmd
+		}
+	}
+	return x.Tx.HGet(ctx, key, field)
+}
+
+func (x *faultTx) HScan(ctx context.Context, key string, cursor uint64, match string, count int64) *valkey.ScanCmd {
+	if key == x.fault.scan {
+		count = 1000
+	}
+	return x.Tx.HScan(ctx, key, cursor, match, count)
+}
+
+type faultPipeline struct {
+	valkey.Pipeliner
+	hset, zadd bool
+}
+
+func (p *faultPipeline) HSet(ctx context.Context, k string, args ...any) *valkey.IntCmd {
+	p.hset = true
+	return p.Pipeliner.HSet(ctx, k, args...)
+}
+
+func (p *faultPipeline) ZAdd(ctx context.Context, k string, args ...valkey.Z) *valkey.IntCmd {
+	p.zadd = true
+	return p.Pipeliner.ZAdd(ctx, k, args...)
+}
+
+func (x *faultTx) TxPipelined(ctx context.Context, fn func(valkey.Pipeliner) error) ([]valkey.Cmder, error) {
+	var p faultPipeline
+	cmds, err := x.Tx.TxPipelined(ctx, func(pipe valkey.Pipeliner) error { p.Pipeliner = pipe; return fn(&p) })
+	if h := x.fault.loss; h != nil && err == nil && ((h.command == "zadd" && p.zadd) || (h.command == "" && p.hset)) && h.fail.CompareAndSwap(true, false) {
+		return cmds, errInjected
+	}
+	return cmds, err
+}
+
+func TestValkeyIntegrationRecoveryTornRead(t *testing.T) {
+	s, client := alertValkey(t)
 	ctx := context.Background()
 	i := testIncident("interleaved", "api")
 	_, err := s.Apply(ctx, Transition{Down, i})
 	must(t, err)
 	i.RecoveredAt = i.ConfirmedAt.Add(time.Second)
-	opts := *client.Options()
-	otherClient := redis.NewClient(&opts)
-	defer otherClient.Close()
-	other, err := NewRedisStore(otherClient, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+	otherClient := integrationClient(t)
+	defer otherClient.Client().Close()
+	other, err := NewValkeyStore(otherClient, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 	must(t, err)
 	h := &interleavedRecovery{activeKey: s.active, recover: func() error { _, err := other.Apply(ctx, Transition{Recovered, i}); return err }}
-	client.AddHook(h)
+	s.client = &faultClient{Cmdable: client, recovery: h}
 	_, err = s.Apply(ctx, Transition{Recovered, i})
 	must(t, err)
 	if !h.once.Load() {
@@ -181,28 +227,10 @@ func TestRedisIntegrationRecoveryTornRead(t *testing.T) {
 	}
 }
 
-func (h *lostExecReply) DialHook(next redis.DialHook) redis.DialHook          { return next }
-func (h *lostExecReply) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
-func (h *lostExecReply) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return func(ctx context.Context, commands []redis.Cmder) error {
-		err := next(ctx, commands)
-		for _, command := range commands {
-			target := h.command
-			if target == "" {
-				target = "hset"
-			}
-			if command.Name() == target && err == nil && h.fail.CompareAndSwap(true, false) {
-				return errInjected
-			}
-		}
-		return err
-	}
-}
-
-func TestRedisIntegrationAlertsUncertainCommit(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationAlertsUncertainCommit(t *testing.T) {
+	s, client := alertValkey(t)
 	hook := &lostExecReply{}
-	client.AddHook(hook)
+	s.client = &faultClient{Cmdable: client, loss: hook}
 	ctx := context.Background()
 	tr := Transition{Down, testIncident("uncertain", "api")}
 	hook.fail.Store(true)
@@ -238,18 +266,18 @@ func TestRedisIntegrationAlertsUncertainCommit(t *testing.T) {
 	}
 }
 
-func TestRedisIntegrationDelivery(t *testing.T) {
-	s, _ := alertRedis(t)
+func TestValkeyIntegrationDelivery(t *testing.T) {
+	s, _ := alertValkey(t)
 	exerciseDelivery(t, s)
 }
 
-func TestRedisIntegrationDeliveryConcurrency(t *testing.T) {
-	s, _ := alertRedis(t)
+func TestValkeyIntegrationDeliveryConcurrency(t *testing.T) {
+	s, _ := alertValkey(t)
 	exerciseDeliveryConcurrency(t, s)
 }
 
-func TestRedisIntegrationDeliveryLegacyAndUncertainCommit(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationDeliveryLegacyAndUncertainCommit(t *testing.T) {
+	s, client := alertValkey(t)
 	ctx := context.Background()
 	i := testIncident("legacy-outcome", "api")
 	_, err := s.Apply(ctx, Transition{Down, i})
@@ -257,14 +285,14 @@ func TestRedisIntegrationDeliveryLegacyAndUncertainCommit(t *testing.T) {
 	task := readTask(t, s, i, Down, "a")
 	must(t, client.HSet(ctx, s.outbox, task.EventID, legacyTaskJSON(t, task)).Err())
 	hook := &lostExecReply{}
-	client.AddHook(hook)
+	s.client = &faultClient{Cmdable: client, loss: hook}
 	o := deliveryOutcome(task, TaskPending, i.ConfirmedAt)
 	hook.fail.Store(true)
 	if _, err := s.RecordOutcome(ctx, o); !errors.Is(err, errInjected) {
 		t.Fatal("lost EXEC response was hidden")
 	}
 	// Recreate the store as on restart, borrowing the same owned client.
-	reopened, err := NewRedisStore(client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+	reopened, err := NewValkeyStore(s.client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 	must(t, err)
 	persisted := readTask(t, reopened, i, Down, "a")
 	matched, err := persisted.HasOutcome(o)
@@ -290,7 +318,7 @@ func TestRedisIntegrationDeliveryLegacyAndUncertainCommit(t *testing.T) {
 	if readTask(t, reopened, i, Down, "a").Attempts != 2 {
 		t.Fatal("replayed outcome incremented attempts")
 	}
-	other, _ := alertRedis(t)
+	other, _ := alertValkey(t)
 	if task, err := other.GetTask(ctx, persisted.EventID); err != nil || task != nil {
 		t.Fatal("task query crossed namespaces")
 	}
@@ -306,8 +334,8 @@ func TestRedisIntegrationDeliveryLegacyAndUncertainCommit(t *testing.T) {
 	}
 }
 
-func TestRedisIntegrationDeliveryAtomicFailure(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationDeliveryAtomicFailure(t *testing.T) {
+	s, client := alertValkey(t)
 	ctx := context.Background()
 	i := testIncident("delivery-rollback", "api")
 	_, err := s.Apply(ctx, Transition{Down, i})
@@ -322,18 +350,21 @@ func TestRedisIntegrationDeliveryAtomicFailure(t *testing.T) {
 		t.Fatal("invalid recovery accepted")
 	}
 	if task := readTask(t, s, i, Down, "a"); task.Attempts != 0 || task.Status != TaskPending {
-		t.Fatal("partial Redis outcome")
+		t.Fatal("partial Valkey outcome")
 	}
 }
 
-func TestRedisIntegrationReminders(t *testing.T) { s, _ := alertRedis(t); exerciseReminders(t, s) }
-func TestRedisIntegrationReminderRace(t *testing.T) {
-	s, _ := alertRedis(t)
+func TestValkeyIntegrationReminders(t *testing.T) { s, _ := alertValkey(t); exerciseReminders(t, s) }
+
+func TestValkeyIntegrationReminderRace(t *testing.T) {
+	s, _ := alertValkey(t)
 	exerciseReminderRace(t, s)
 }
-func TestRedisIntegrationHistory(t *testing.T) { s, _ := alertRedis(t); exerciseHistory(t, s) }
-func TestRedisIntegrationReminderEngine(t *testing.T) {
-	s, _ := alertRedis(t)
+
+func TestValkeyIntegrationHistory(t *testing.T) { s, _ := alertValkey(t); exerciseHistory(t, s) }
+
+func TestValkeyIntegrationReminderEngine(t *testing.T) {
+	s, _ := alertValkey(t)
 	exerciseReminderEngine(t, s)
 }
 
@@ -343,23 +374,8 @@ type migrationBatchReplyLoss struct {
 	incidents string
 }
 
-func (h *migrationBatchReplyLoss) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
-	return func(ctx context.Context, cmd redis.Cmder) error {
-		args := cmd.Args()
-		if cmd.Name() == "hscan" && len(args) > 2 && args[1] == h.incidents {
-			for n := 2; n+1 < len(args); n++ {
-				if args[n] == "count" {
-					args[n+1] = int64(1000)
-					break
-				}
-			}
-		}
-		return next(ctx, cmd)
-	}
-}
-
-func TestRedisIntegrationV1MigrationResume(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationV1MigrationResume(t *testing.T) {
+	s, client := alertValkey(t)
 	ctx := t.Context()
 	i := testIncident("legacy-migrate", "old")
 	_, err := s.Apply(ctx, Transition{Down, i})
@@ -376,10 +392,10 @@ func TestRedisIntegrationV1MigrationResume(t *testing.T) {
 		must(t, client.HSet(ctx, s.incidents, old.ID, data).Err())
 	}
 	must(t, client.Del(ctx, s.meta, s.history).Err()) // Only owned test keys, emulating v1.
-	reopened, err := NewRedisStore(client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+	reopened, err := NewValkeyStore(s.client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 	must(t, err)
 	hook := &migrationBatchReplyLoss{lostExecReply: lostExecReply{command: "zadd"}, incidents: s.incidents}
-	client.AddHook(hook)
+	reopened.client = &faultClient{Cmdable: client, loss: &hook.lostExecReply, scan: hook.incidents}
 	hook.fail.Store(true)
 	if err := reopened.Check(ctx); !errors.Is(err, errInjected) {
 		t.Fatal("migration interruption not exercised")
@@ -398,7 +414,7 @@ func TestRedisIntegrationV1MigrationResume(t *testing.T) {
 		t.Fatal("oversized batch progress not saved")
 	}
 	// Simulate process restart after a persisted batch and lost response.
-	reopened, err = NewRedisStore(client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+	reopened, err = NewValkeyStore(s.client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 	must(t, err)
 	must(t, reopened.Check(ctx))
 	after, err := reopened.GetTask(ctx, before.EventID)
@@ -426,14 +442,15 @@ func TestRedisIntegrationV1MigrationResume(t *testing.T) {
 		}
 	}
 }
-func TestRedisIntegrationReminderUncertainCommit(t *testing.T) {
-	s, client := alertRedis(t)
+
+func TestValkeyIntegrationReminderUncertainCommit(t *testing.T) {
+	s, client := alertValkey(t)
 	ctx := t.Context()
 	i := reminderFixture()
 	_, err := s.Apply(ctx, Transition{Down, i})
 	must(t, err)
 	hook := &lostExecReply{}
-	client.AddHook(hook)
+	s.client = &faultClient{Cmdable: client, loss: hook}
 	hook.fail.Store(true)
 	e, err := NewEngine(s, nil)
 	must(t, err)
@@ -453,10 +470,11 @@ func TestRedisIntegrationReminderUncertainCommit(t *testing.T) {
 		t.Fatal("lost reply duplicated sequence")
 	}
 }
-func TestRedisIntegrationMigrationRejectsCorruption(t *testing.T) {
+
+func TestValkeyIntegrationMigrationRejectsCorruption(t *testing.T) {
 	for _, kind := range []string{"incident", "outbox", "active", "history-type", "meta-type", "future"} {
 		t.Run(kind, func(t *testing.T) {
-			s, client := alertRedis(t)
+			s, client := alertValkey(t)
 			ctx := t.Context()
 			i := testIncident("bad-migration", "old")
 			_, err := s.Apply(ctx, Transition{Down, i})
@@ -476,7 +494,7 @@ func TestRedisIntegrationMigrationRejectsCorruption(t *testing.T) {
 			case "future":
 				must(t, client.HSet(ctx, s.meta, "format", alertFormat, "schema_version", "3", "state", "ready", "phase", "done", "cursor", "0").Err())
 			}
-			fresh, err := NewRedisStore(client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+			fresh, err := NewValkeyStore(s.client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 			must(t, err)
 			if err := fresh.Check(ctx); !errors.Is(err, ErrInvalid) {
 				t.Fatal("invalid migration accepted")
@@ -485,10 +503,10 @@ func TestRedisIntegrationMigrationRejectsCorruption(t *testing.T) {
 	}
 }
 
-func TestRedisIntegrationReminderKeyTypeAtomicity(t *testing.T) {
+func TestValkeyIntegrationReminderKeyTypeAtomicity(t *testing.T) {
 	for _, which := range []string{"history", "meta"} {
 		t.Run(which, func(t *testing.T) {
-			s, client := alertRedis(t)
+			s, client := alertValkey(t)
 			ctx := t.Context()
 			i := reminderFixture()
 			_, err := s.Apply(ctx, Transition{Down, i})
@@ -521,10 +539,11 @@ func TestRedisIntegrationReminderKeyTypeAtomicity(t *testing.T) {
 		})
 	}
 }
-func TestRedisIntegrationHistoryCorruption(t *testing.T) {
+
+func TestValkeyIntegrationHistoryCorruption(t *testing.T) {
 	for _, which := range []string{"missing", "score", "time"} {
 		t.Run(which, func(t *testing.T) {
-			s, client := alertRedis(t)
+			s, client := alertValkey(t)
 			ctx := t.Context()
 			i := testIncident("corrupt-history", "api")
 			_, err := s.Apply(ctx, Transition{Down, i})
@@ -535,7 +554,7 @@ func TestRedisIntegrationHistoryCorruption(t *testing.T) {
 			case "missing":
 				must(t, client.HDel(ctx, s.incidents, i.ID).Err())
 			case "score":
-				must(t, client.ZAdd(ctx, s.history, redis.Z{Member: key, Score: 1}).Err())
+				must(t, client.ZAdd(ctx, s.history, valkey.Z{Member: key, Score: 1}).Err())
 			case "time":
 				i.ConfirmedAt = i.ConfirmedAt.Add(time.Second)
 				b, _ := json.Marshal(i)
@@ -548,8 +567,8 @@ func TestRedisIntegrationHistoryCorruption(t *testing.T) {
 	}
 }
 
-func TestRedisIntegrationRefusesMissingRuntimeIndex(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationRefusesMissingRuntimeIndex(t *testing.T) {
+	s, client := alertValkey(t)
 	i := reminderFixture()
 	_, err := s.Apply(t.Context(), Transition{Down, i})
 	must(t, err)
@@ -566,11 +585,11 @@ func TestRedisIntegrationRefusesMissingRuntimeIndex(t *testing.T) {
 	}
 }
 
-func TestRedisIntegrationHistoryDoesNotMigrate(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationHistoryDoesNotMigrate(t *testing.T) {
+	s, client := alertValkey(t)
 	ctx := t.Context()
 	must(t, client.Del(ctx, s.meta, s.history).Err())
-	legacy, err := NewRedisStore(client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+	legacy, err := NewValkeyStore(s.client, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 	must(t, err)
 	if _, err = legacy.ListIncidents(ctx, HistoryQuery{}); !errors.Is(err, ErrInvalid) {
 		t.Fatal("history accepted uninitialized schema")
@@ -585,16 +604,18 @@ func TestRedisIntegrationHistoryDoesNotMigrate(t *testing.T) {
 	must(t, err)
 }
 
-func TestRedisIntegrationIncidentDetails(t *testing.T) {
-	s, _ := alertRedis(t)
+func TestValkeyIntegrationIncidentDetails(t *testing.T) {
+	s, _ := alertValkey(t)
 	exerciseIncidentDetails(t, s)
 }
-func TestRedisIntegrationIncidentDetailRace(t *testing.T) {
-	s, _ := alertRedis(t)
+
+func TestValkeyIntegrationIncidentDetailRace(t *testing.T) {
+	s, _ := alertValkey(t)
 	exerciseDetailRecoveryRace(t, s)
 }
-func TestRedisIntegrationIncidentDetailCorruption(t *testing.T) {
-	s, client := alertRedis(t)
+
+func TestValkeyIntegrationIncidentDetailCorruption(t *testing.T) {
+	s, client := alertValkey(t)
 	i := testIncident("detail-corrupt", "detail-corrupt")
 	_, err := s.Apply(t.Context(), Transition{Down, i})
 	must(t, err)
@@ -604,20 +625,19 @@ func TestRedisIntegrationIncidentDetailCorruption(t *testing.T) {
 	}
 }
 
-func TestRedisIntegrationIncidentDetailTornRead(t *testing.T) {
-	s, client := alertRedis(t)
+func TestValkeyIntegrationIncidentDetailTornRead(t *testing.T) {
+	s, client := alertValkey(t)
 	ctx := t.Context()
 	i := testIncident("detail-interleaved", "detail-interleaved")
 	_, err := s.Apply(ctx, Transition{Down, i})
 	must(t, err)
-	options := *client.Options()
-	otherClient := redis.NewClient(&options)
-	defer otherClient.Close()
-	other, err := NewRedisStore(otherClient, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
+	otherClient := integrationClient(t)
+	defer otherClient.Client().Close()
+	other, err := NewValkeyStore(otherClient, strings.TrimSuffix(s.incidents, ":alerts:v1:incidents"))
 	must(t, err)
 	i.RecoveredAt = i.ConfirmedAt.Add(time.Minute)
 	hook := &interleavedRecovery{activeKey: s.outbox, recover: func() error { _, err := other.Apply(ctx, Transition{Recovered, i}); return err }}
-	client.AddHook(hook)
+	s.client = &faultClient{Cmdable: client, recovery: hook}
 	page, err := s.ReadIncident(ctx, DetailQuery{IncidentID: i.ID})
 	must(t, err)
 	if !hook.once.Load() || page.Incident.RecoveredAt.IsZero() || len(page.Tasks) != 4 {

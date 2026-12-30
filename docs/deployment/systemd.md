@@ -50,7 +50,7 @@ The account is not root; its private state directory and `UMask=0077` protect da
 When alerts are enabled with bbolt, `alerts.db` is created beside `uptime.db`
 with the same service ownership and mode 0600. No extra writable path is needed.
 Use the example configuration from the matching archive. Run one alert executor
-per database/Redis prefix and keep channel credentials private.
+per database/Valkey prefix and keep channel credentials private.
 
 ```sh
 /usr/local/bin/uptime version
@@ -72,7 +72,7 @@ and parent-directory traversal access to required TLS files. Do not loosen all
 state permissions or disable hardening just to fix a path. Paths outside the
 StateDirectory need explicitly reviewed writable exceptions if used for storage.
 
-The unit leaves DNS, outbound HTTP(S) and Redis available, uses `PrivateTmp`,
+The unit leaves DNS, outbound HTTP(S) and Valkey available, uses `PrivateTmp`,
 `NoNewPrivileges` and no Linux capabilities. Non-privileged ports avoid needing
 root; use a trusted TLS reverse proxy or deliberately configured native TLS with
 Basic Auth for remote access. Plain HTTP Basic Auth does not encrypt credentials.
@@ -116,9 +116,9 @@ Do not copy live bbolt files. When upgrading to v0.2.1 with alerts enabled,
 alert storage upgrades before workers start. Stop all writers before backing up
 and follow the
 [alert migration contract](../../contracts/alerts.md#alert-schema-v2-migration-and-history).
-There is no automatic backup task. With Redis, alert state uses the independent
-`<storage.redis.key_prefix>:alerts:v1:` namespace in the same database; back up
-monitoring and alert keys together through the Redis operator's RDB/AOF procedure.
+There is no automatic backup task. With Valkey, alert state uses the independent
+`<storage.valkey.state.key_prefix>:alerts:v1:` namespace in the same database; back up
+monitoring and alert keys together through the Valkey operator's RDB/AOF procedure.
 
 Run offline bbolt maintenance with the **service account and working directory**:
 
@@ -128,7 +128,7 @@ sudo -u librecosta-uptime sh -c 'cd /var/lib/librecosta-uptime && exec /usr/loca
 
 Use the same invocation pattern for export/removal, following their existing
 CLI safeguards. Export destinations need service-account write access. An export
-is not a database backup; there is no archive import. Shared Redis still requires
+is not a database backup; there is no archive import. Shared Valkey still requires
 coordination with other writers before deletion and has no cross-query snapshot.
 
 Download and verify the new release for the same architecture before upgrading.

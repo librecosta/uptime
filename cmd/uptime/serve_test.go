@@ -31,7 +31,7 @@ func TestServeHelpAndUsage(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--unknown=SECRET"}, {"--config"}, {"--help=SECRET"}, {"extra"}, {"--help", "extra"},
-		{"--host", "localhost"}, {"--port", "8080"}, {"--storage", "redis"}, {"--tls"},
+		{"--host", "localhost"}, {"--port", "8080"}, {"--storage", "valkey"}, {"--tls"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), append([]string{"serve"}, args...), &stdout, &stderr)
@@ -214,7 +214,7 @@ func TestServeLockedDatabase(t *testing.T) {
 	}
 }
 
-func TestServeRedisStartupFailure(t *testing.T) {
+func TestServeValkeyStartupFailure(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -225,14 +225,14 @@ func TestServeRedisStartupFailure(t *testing.T) {
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	writeConfig(t, "uptime.yaml", validConfig+fmt.Sprintf("storage: {type: redis, redis: {url: 'redis://user:SECRET@%s/0?dial_timeout=50ms&max_retries=-1'}}\n", address))
+	writeConfig(t, "uptime.yaml", validConfig+fmt.Sprintf("storage: {type: valkey, valkey: {state: {url: 'valkey://user:SECRET@%s/0'}}}\n", address))
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"serve"}, &stdout, &stderr)
-	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "cannot connect Redis storage") || strings.Contains(stderr.String(), "SECRET") {
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "cannot connect Valkey storage") || strings.Contains(stderr.String(), "SECRET") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, &stdout, &stderr)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
-		t.Fatal("Redis failure fell back to local storage")
+		t.Fatal("Valkey failure fell back to local storage")
 	}
 }

@@ -39,7 +39,7 @@ func testConfig(t *testing.T, target string) config.Config {
 }
 
 func TestNewHasNoIO(t *testing.T) {
-	for _, capability := range []string{"supported", "redis", "tls", "auth", "redis-tls-auth", "alerts", "monitor"} {
+	for _, capability := range []string{"supported", "valkey", "tls", "auth", "valkey-tls-auth", "alerts", "monitor"} {
 		t.Run(capability, func(t *testing.T) {
 			cfg := testConfig(t, "http://never-resolves.invalid/")
 			path := cfg.Storage.Bbolt.Path
@@ -49,16 +49,16 @@ func TestNewHasNoIO(t *testing.T) {
 				cfg.Auth = &config.BasicAuthConfig{}
 			case "alerts":
 				cfg.Alerts.Enabled = true
-			case "redis", "redis-tls-auth":
-				cfg.Storage.Type = config.StorageRedis
+			case "valkey", "valkey-tls-auth":
+				cfg.Storage.Type = config.StorageValkey
 				cfg.Storage.Bbolt = nil
-				cfg.Storage.Redis = &config.RedisConfig{URL: &url.URL{Scheme: "redis", Host: "never-resolves.invalid"}, KeyPrefix: "test"}
+				cfg.Storage.Valkey = &config.ValkeyConfig{URL: &url.URL{Scheme: "valkey", Host: "never-resolves.invalid"}, KeyPrefix: "test"}
 			case "tls":
 				cfg.Server.TLS = &config.TLSConfig{}
 			case "auth":
 				cfg.Auth = &config.BasicAuthConfig{}
 			}
-			if capability == "redis-tls-auth" {
+			if capability == "valkey-tls-auth" {
 				cfg.Server.TLS = &config.TLSConfig{CertFile: "missing", KeyFile: "missing"}
 				cfg.Auth = &config.BasicAuthConfig{}
 			}

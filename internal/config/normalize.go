@@ -17,7 +17,7 @@ import (
 	"unicode"
 
 	"github.com/librecosta/uptime/internal/notify"
-	"github.com/redis/go-redis/v9"
+	valkey "github.com/valkey-io/valkey-go"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/text/unicode/norm"
 )
@@ -115,32 +115,32 @@ func normalize(raw rawConfig, lookup envLookup, maintenance bool) (Config, error
 	switch cfg.Storage.Type {
 	case StorageBbolt:
 		cfg.Storage.Bbolt = &BboltConfig{Path: n.text("storage.bbolt.path", raw.Storage.Bbolt.Path, true)}
-	case StorageRedis:
-		value := n.text("storage.redis.url", raw.Storage.Redis.URL, true)
+	case StorageValkey:
+		value := n.text("storage.valkey.state.url", raw.Storage.Valkey.State.URL, true)
 		u, err := url.Parse(value)
 		if err != nil || u.Hostname() == "" || u.Opaque != "" ||
-			(u.Scheme != "redis" && u.Scheme != "rediss") || strings.Contains(value, "#") {
-			n.fail("storage.redis.url", "invalid Redis URL")
-		} else if _, err := redis.ParseURL(value); err != nil {
+			(u.Scheme != "valkey" && u.Scheme != "valkeys") || u.RawQuery != "" || u.ForceQuery || strings.Contains(value, "#") {
+			n.fail("storage.valkey.state.url", "invalid Valkey URL")
+		} else if _, err := valkey.ParseURL(value); err != nil {
 			// Parser errors can contain credentials, paths or query values.
-			n.fail("storage.redis.url", "invalid Redis URL")
+			n.fail("storage.valkey.state.url", "invalid Valkey URL")
 		}
-		prefix := n.text("storage.redis.key_prefix", raw.Storage.Redis.KeyPrefix, true)
+		prefix := n.text("storage.valkey.state.key_prefix", raw.Storage.Valkey.State.KeyPrefix, true)
 		if strings.HasPrefix(prefix, ":") || strings.HasSuffix(prefix, ":") ||
 			strings.TrimSpace(prefix) != prefix || strings.IndexFunc(prefix, unicode.IsControl) >= 0 {
-			n.fail("storage.redis.key_prefix", "must not have surrounding colons or whitespace, or control characters")
+			n.fail("storage.valkey.state.key_prefix", "must not have surrounding colons or whitespace, or control characters")
 		}
-		cfg.Storage.Redis = &RedisConfig{URL: u, KeyPrefix: prefix}
+		cfg.Storage.Valkey = &ValkeyConfig{URL: u, KeyPrefix: prefix}
 	default:
-		n.fail("storage.type", "expected literal bbolt or redis")
+		n.fail("storage.type", "expected literal bbolt or valkey")
 	}
 
 	cfg.Uptime.Interval = n.duration("uptime.interval", raw.Uptime.Interval, time.Second)
 	cfg.Uptime.Retention = n.days("uptime.retention", raw.Uptime.Retention)
-	// Match Uptime's Redis expiry backstop without opening storage. Embedded
-	// storage uses calendar-day retention and has no Redis duration limit.
-	if cfg.Storage.Type == StorageRedis && cfg.Uptime.Retention > CalendarDays(math.MaxInt64/(24*time.Hour)-1) {
-		n.fail("uptime.retention", "must not exceed 106750d for Redis storage")
+	// Match Uptime's Valkey expiry backstop without opening storage. Embedded
+	// storage uses calendar-day retention and has no Valkey duration limit.
+	if cfg.Storage.Type == StorageValkey && cfg.Uptime.Retention > CalendarDays(math.MaxInt64/(24*time.Hour)-1) {
+		n.fail("uptime.retention", "must not exceed 106750d for Valkey storage")
 	}
 	cfg.Uptime.Window = n.days("uptime.window", raw.Uptime.Window)
 	if cfg.Uptime.Window > cfg.Uptime.Retention {

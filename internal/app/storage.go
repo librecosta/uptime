@@ -7,25 +7,24 @@ import (
 	"time"
 
 	"github.com/gofiber/contrib/v3/uptime"
-	fiberredis "github.com/gofiber/storage/redis/v3"
 	"github.com/librecosta/uptime/internal/config"
+	"github.com/librecosta/uptime/internal/history"
 	"github.com/librecosta/uptime/storage/bbolt"
-	"github.com/redis/go-redis/v9"
+	vk "github.com/valkey-io/valkey-go"
+	valkey "github.com/valkey-io/valkey-go/valkeycompat"
 )
 
-const redisStartupTimeout = 5 * time.Second
+const valkeyStartupTimeout = 5 * time.Second
 
-// runtimeStorage owns exactly one backend. Redis persistence itself belongs to
-// Fiber Uptime; this type only owns handles, health checks and configuration wiring.
-// The go-redis client is owned here; the Fiber handle borrows that same client.
+// Monitoring and alerts borrow the single client owned by runtimeStorage.
 type runtimeStorage struct {
-	kind        config.StorageType
-	bbolt       runtimeStore
-	redis       *fiberredis.Storage
-	redisClient redis.UniversalClient
-	keyPrefix   string
-	closeOnce   sync.Once
-	closeErr    error
+	kind         config.StorageType
+	bbolt        runtimeStore
+	closeValkey  func() error
+	valkeyClient valkey.Cmdable
+	keyPrefix    string
+	closeOnce    sync.Once
+	closeErr     error
 }
 
 func openStorage(cfg config.StorageConfig) (*runtimeStorage, error) {
@@ -40,36 +39,32 @@ func openStorageWithExistingBbolt(cfg config.StorageConfig, mustExist bool) (*ru
 			return nil, err
 		}
 		return &runtimeStorage{kind: cfg.Type, bbolt: store}, nil
-	case config.StorageRedis:
-		opts, err := redis.ParseURL(cfg.Redis.URL.String())
+	case config.StorageValkey:
+		opts, err := stateOptions(cfg.Valkey.URL.String())
 		if err != nil {
-			return nil, safeError("invalid Redis connection configuration", err)
+			return nil, safeError("invalid Valkey connection configuration", err)
 		}
-		// Enable context-aware Redis I/O for preflight and readiness; this does
-		// not make every underlying network operation forcibly interruptible.
-		opts.ContextTimeoutEnabled = true
-		client := redis.NewClient(opts)
-		return &runtimeStorage{kind: cfg.Type, redis: fiberredis.NewFromConnection(client), redisClient: client, keyPrefix: cfg.Redis.KeyPrefix}, nil
+		c, err := vk.NewClient(opts)
+		if c == nil {
+			return nil, safeError("cannot create Valkey client", err)
+		}
+		return &runtimeStorage{kind: cfg.Type, valkeyClient: valkey.NewAdapter(c), closeValkey: func() error { c.Close(); return nil }, keyPrefix: cfg.Valkey.KeyPrefix}, nil
 	default:
 		return nil, errors.New("unsupported storage type")
 	}
 }
 
 func (s *runtimeStorage) Ping(ctx context.Context) error {
-	if s.kind == config.StorageRedis {
-		return s.redisClient.Ping(ctx).Err()
+	if s.kind == config.StorageValkey {
+		return s.valkeyClient.Ping(ctx).Err()
 	}
 	return s.bbolt.Ping(ctx)
 }
 
 func (s *runtimeStorage) Close() error {
 	s.closeOnce.Do(func() {
-		if s.kind == config.StorageRedis {
-			// NewFromConnection borrows its client. Close both, in order, even
-			// if one fails; runtime or standalone session operations must have stopped.
-			wrapperErr := s.redis.Close()
-			clientErr := s.redisClient.Close()
-			s.closeErr = errors.Join(wrapperErr, clientErr)
+		if s.kind == config.StorageValkey {
+			s.closeErr = s.closeValkey()
 		} else {
 			s.closeErr = s.bbolt.Close()
 		}
@@ -79,9 +74,18 @@ func (s *runtimeStorage) Close() error {
 
 func (s *runtimeStorage) applyToUptime(u *uptime.Config) {
 	u.Storage, u.Store, u.StorageKeyPrefix = nil, nil, ""
-	if s.kind == config.StorageRedis {
-		u.Store, u.StorageKeyPrefix = s.redis, s.keyPrefix
+	if s.kind == config.StorageValkey {
+		u.Storage = history.New(s.valkeyClient, s.keyPrefix, u.RetentionDays)
 	} else {
 		u.Storage = s.bbolt
 	}
+}
+
+func stateOptions(raw string) (vk.ClientOption, error) {
+	o, err := vk.ParseURL(raw)
+	o.DisableRetry, o.DisableCache, o.ForceSingleClient = true, true, true
+	o.ClientSetInfo = vk.DisableClientSetInfo
+	o.Dialer.Timeout = valkeyStartupTimeout
+	o.ConnWriteTimeout = valkeyStartupTimeout
+	return o, err
 }

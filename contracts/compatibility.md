@@ -114,7 +114,7 @@ and protects home/system paths. Docker/systemd stop timeouts exceed the configur
 application shutdown timeout; SIGTERM reaches the existing graceful shutdown.
 
 bbolt backup and management require stopping serve; container replacement retains
-the named volume. Redis's existing coordination and snapshot limits remain in force.
+the named volume. Valkey's existing coordination and snapshot limits remain in force.
 There is no deployment-driven migration, automatic backup, configuration rewrite
 or product behavior change. Docker previews build/test locally without registry
 login, push or release, and do not alter P7-A's archive contract.
@@ -148,7 +148,7 @@ TLS/Auth disabled branches are nil; exactly the selected storage branch is non-n
 | `monitor.enabled` | `false` |
 | `storage.type` | `bbolt` |
 | `storage.bbolt.path` | `./data/uptime.db` |
-| `storage.redis.key_prefix` | `fiber:uptime` |
+| `storage.valkey.state.key_prefix` | `fiber:uptime` |
 | `uptime.interval` | `10s` |
 | `uptime.retention`, `uptime.window` | `90d`, `30d` |
 | `uptime.timezone` | `UTC` |
@@ -180,7 +180,7 @@ Malformed `${...}` expressions fail. Other dollar signs remain literal, includin
 `$VAR`, `$(command)`, and bcrypt `$2...`; no shell/default-expression evaluation exists.
 
 Allowed fields: server address/shutdown timeout, active TLS paths, active bbolt
-path or Redis URL/prefix, uptime interval/retention/window/timezone, UI strings,
+path or Valkey URL/prefix, uptime interval/retention/window/timezone, UI strings,
 active auth username/hash, enabled channel URL/token/secret/keyword, endpoint
 name/description/URL/interval/timeout, and header values. Channel ID/type and
 endpoint channel references are literal. Storage type, endpoint ID/method, header
@@ -196,11 +196,11 @@ and make no notification requests.
 | --- | --- |
 | Server | host:port; numeric port 1..65535; shutdown timeout > 0 |
 | TLS | enabled paths required/readable; `tls.LoadX509KeyPair` must succeed; disabled paths ignored |
-| Storage | literal `bbolt` or `redis`; bbolt path non-empty; Redis URL has redis/rediss scheme and host, no fragment, and passes pinned go-redis ParseURL |
-| Redis prefix | non-empty after env expansion; no leading/trailing colon or whitespace; no control characters; internal colons allowed |
+| Storage | literal `bbolt` or `valkey`; bbolt path non-empty; Valkey URL has valkey/valkeys scheme and host, no fragment, and passes pinned valkey-go ParseURL |
+| Valkey prefix | non-empty after env expansion; no leading/trailing colon or whitespace; no control characters; internal colons allowed |
 | Auth | one required NFC-normalized username without colon/Unicode controls; bcrypt-only hash ($2a$/$2b$/$2y$), structure plus bcrypt.Cost validation; no plaintext field |
 | Monitor | literal boolean enabled; requires enabled Basic Auth with valid credentials; no network or metrics collection during configuration validation |
-| Uptime | interval >= 1s; canonical positive integer `Nd` calendar spans without leading zeros or overflow; window <= retention; Redis retention <= 106750d (no such limit for bbolt); UTC/IANA/Local timezone |
+| Uptime | interval >= 1s; canonical positive integer `Nd` calendar spans without leading zeros or overflow; window <= retention; Valkey retention <= 106750d (no such limit for bbolt); UTC/IANA/Local timezone |
 | Alerts | optional incident tracking and delivery; literal boolean enabled; integer consecutive_failures and recovery_successes 1..10, including when disabled; unique stable channel IDs and webhook/feishu branches; see [alert contract](alerts.md#configuration-and-delivery-runtime-c3) |
 | Reminder policy | when alerts are enabled: `0s`/`0` disables reminders, otherwise interval `5m`..`720h` and limit 1..10; persisted snapshots keep their original policy |
 | Alert routing | when enabled, omission selects all channels, explicit [] selects none, explicit IDs must be unique and defined; confirmation snapshots persist across configuration changes |
@@ -218,15 +218,14 @@ initial provisional v4 choice. The original design remains the broader roadmap.
 P3 corrects description/footer explicit-empty handling: Fiber Uptime v0.2.0
 would replace empty strings with its defaults, so the loader rejects them.
 Empty favicon remains legal. The P3 audit also aligns endpoint timeout validation
-with Fiber Uptime's 1ms minimum. P4 adds offline go-redis URL parsing and prefix
-validation. URL credentials, database paths, and go-redis-supported query options
-are allowed; parser errors never echo the URL. No extra Redis YAML knobs exist.
+with Fiber Uptime's 1ms minimum. P4 adds offline valkey-go URL parsing and prefix
+validation. URL credentials and database paths are allowed. Query options are rejected and parser errors never echo the URL. No extra Valkey YAML knobs exist.
 
 Relative bbolt and TLS paths retain process-CWD semantics, not YAML-directory
 semantics. Validation only reads the YAML and active TLS files. It never makes
-directories, opens/locks bbolt, resolves DNS, connects Redis, probes endpoints,
+directories, opens/locks bbolt, resolves DNS, connects Valkey, probes endpoints,
 binds ports, or constructs Fiber/Uptime. Errors identify fields/categories without
-printing Redis credentials, hashes, header values, secret URL queries, TLS keys,
+printing Valkey credentials, hashes, header values, secret URL queries, TLS keys,
 or environment values. Do not implement config stringification or dumps.
 
 ## Service List and Archive v1 (P6-B1)
@@ -265,10 +264,10 @@ the current slot, subtract the floor-aligned slot of max(midnight, CreatedAt),
 clamped at zero. Use actual elapsed duration and calendar next-midnight (`AddDate`)
 for DST; future creation gives zero. LastSeenAt does not reduce this count. Daily
 rows and current raw samples are distinct sources, not additive history. There is
-no cross-query Redis snapshot guarantee or import/restore facility.
+no cross-query Valkey snapshot guarantee or import/restore facility.
 
 Only whitelisted service/history fields are serialized: no configuration, endpoint
-URLs, headers, auth/TLS data, Redis URLs, raw slot IDs or instance/PID/hostname.
+URLs, headers, auth/TLS data, Valkey URLs, raw slot IDs or instance/PID/hostname.
 Queries and storage Close finish before success output or publication. Missing
 services, query/close failures and output errors return 1 with safe stderr; usage
 errors return 2; success/help return 0. No success text is emitted on failure.
@@ -285,7 +284,7 @@ an existing target. No direct-to-final or unconditional rename fallback exists.
 bbolt maintenance uses an existing file with an exclusive lock and never creates
 a new file or parent. `Config.MustExist` enforces this at open, avoiding a Stat/create
 race; ordinary `Open` and `serve` still initialize new databases. Stop serve before
-bbolt management; Redis may be queried online. Neither command starts HTTP/probes
+bbolt management; Valkey may be queried online. Neither command starts HTTP/probes
 or writes source history, and changing YAML never implicitly deletes history.
 
 ## Safe Service Removal (P6-B2)
@@ -302,8 +301,8 @@ confirm the ID is absent at that moment. Unknown IDs fail without deleting anyth
 No implicit export, confirmation prompt, force bypass, retry or restore is added.
 
 Only the selected service and its history are deleted. Existing bbolt file locking,
-Redis database/prefix selection, schema, and deletion algorithms remain unchanged.
-Stop serve before bbolt management. For Redis, update/restart or stop all writers
+Valkey database/prefix selection, schema, and deletion algorithms remain unchanged.
+Stop serve before bbolt management. For Valkey, update/restart or stop all writers
 using the old ID before removal: YAML membership and read-back are not a distributed
 lock or a cross-client transaction, and concurrent writers can recreate records.
 
@@ -317,8 +316,8 @@ and config check still require at least one endpoint. Archive v1 is unchanged.
 
 ## Standalone Runtime (P3–P5.5)
 
-`serve` loads normalized configuration and accepts bbolt or Redis, HTTP or HTTPS,
-and optional single-user Basic Auth. `rediss://` secures the outbound Redis
+`serve` loads normalized configuration and accepts bbolt or Valkey, HTTP or HTTPS,
+and optional single-user Basic Auth. `valkeys://` secures the outbound Valkey
 connection independently of native server HTTPS.
 No host/port/storage/tls command-line overrides or fallback exist.
 
@@ -365,7 +364,7 @@ The successful OnListen log identifies LibreCosta Uptime, the bound listener,
 HTTP/HTTPS, and the configured dashboard path. HTTP on loopback prints its actual
 local URL. Wildcard listeners use a host placeholder; HTTPS always uses a
 certificate-host placeholder and asks for a certificate-covered hostname/IP,
-without assuming localhost is valid. Logs never include endpoint/Redis URLs,
+without assuming localhost is valid. Logs never include endpoint/Valkey URLs,
 request headers, auth credentials, or the normalized configuration.
 
 | Route | Exact response |
@@ -408,24 +407,23 @@ unchanged. A valid pre-Monitor YAML keeps the default Uptime access policy.
 ### Storage and shutdown
 
 Startup opens selected storage, completes preflight Ping, and binds before
-constructing Fiber Uptime. Redis preflight has a five-second timeout with go-redis
-context timeouts enabled. Failure is fatal with a safe `cannot connect Redis storage`
+constructing Fiber Uptime. Valkey preflight has a five-second timeout with valkey-go
+context timeouts enabled. Failure is fatal with a safe `cannot connect Valkey storage`
 diagnostic; parent cancellation cleans up and returns normally unless cleanup fails.
-Keep upstream's second Redis Init/Ping: failures after preflight use its recoverable
-degraded behavior. Redis outages leave liveness 200 and readiness 503; readiness
+Failures after preflight use the runtime recovery path. Valkey outages leave liveness 200 and readiness 503; readiness
 returns to 200 after Ping succeeds, without restarting or switching backend.
 
 Shutdown clears
 readiness, runs Fiber shutdown/Uptime worker cancellation and waiting, drains HTTP,
-then closes bbolt or the Fiber Redis handle followed by its owned go-redis client.
+then closes bbolt or the owned valkey-go client.
 Timeout errors are retained: active connection I/O is forced
 closed and handlers must finish before storage is released. Shutdown timeout is
 not a promise to forcibly interrupt blocked storage I/O. After initialization,
 operation failures follow upstream degraded behavior without automatic exit.
 
-Selecting bbolt versus Redis only selects an active persistence source. There is
+Selecting bbolt versus Valkey only selects an active persistence source. There is
 no migration, merge, dual-write, fallback, or deletion of the old backend's data.
-Shared Redis persistence provides neither leader election nor distributed
+Shared Valkey persistence provides neither leader election nor distributed
 scheduling: each process probes its configured endpoints independently.
 
 Endpoint timeout must be at least 1ms and no greater than its effective interval.

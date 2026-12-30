@@ -783,10 +783,10 @@ type brokenHistory struct {
 }
 
 func (brokenHistory) ListIncidents(context.Context, alerts.HistoryQuery) (alerts.IncidentPage, error) {
-	return alerts.IncidentPage{}, errors.New("redis://SECRET@private/path")
+	return alerts.IncidentPage{}, errors.New("valkey://SECRET@private/path")
 }
 func (brokenHistory) ReadIncident(context.Context, alerts.DetailQuery) (alerts.IncidentDetail, error) {
-	return alerts.IncidentDetail{}, errors.New("redis://SECRET@private/path")
+	return alerts.IncidentDetail{}, errors.New("valkey://SECRET@private/path")
 }
 func TestAlertHistoryErrorsAndDisabled(t *testing.T) {
 	cfg, _ := securityConfig(t, "http://never-resolves.invalid", "/status", false, true)
@@ -803,7 +803,7 @@ func TestAlertHistoryErrorsAndDisabled(t *testing.T) {
 		b, err := io.ReadAll(r.Body)
 		r.Body.Close()
 		must(t, err)
-		if r.StatusCode != 503 || bytes.Contains(b, []byte("SECRET")) || bytes.Contains(b, []byte("redis://")) {
+		if r.StatusCode != 503 || bytes.Contains(b, []byte("SECRET")) || bytes.Contains(b, []byte("valkey://")) {
 			t.Fatal("unsafe history error")
 		}
 	}

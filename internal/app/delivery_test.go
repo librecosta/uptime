@@ -400,7 +400,7 @@ func TestDeliveryBotRetryAfterGate(t *testing.T) {
 }
 
 // exerciseAlertDelivery uses real endpoint probes, real HTTP sends, and whichever
-// alert persistence the runtime opens. Redis calls this same contract.
+// alert persistence the runtime opens. Valkey calls this same contract.
 func exerciseAlertDelivery(t *testing.T, cfg config.Config, success *atomic.Bool) {
 	t.Helper()
 	var mu sync.Mutex

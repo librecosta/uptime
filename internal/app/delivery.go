@@ -25,7 +25,7 @@ const (
 // deliveryWorker has a single owner. A retained outcome fences all further sends
 // until its exact receipt is reconciled; no I/O error is permission to resend.
 // The fence is in memory: a crash after remote acceptance can still duplicate a
-// message. This worker requires one executor per alert database/Redis namespace.
+// message. This worker requires one executor per alert database/Valkey namespace.
 type deliveryWorker struct {
 	store          alerts.DeliveryStore
 	incidents      alerts.Store

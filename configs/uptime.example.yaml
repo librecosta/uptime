@@ -15,15 +15,16 @@ server:
 
 storage:
   # bbolt uses a local file with exclusive access; no external server is needed.
-  # redis uses an external server; shared storage does not coordinate probes.
+  # valkey uses an external server; shared storage does not coordinate probes.
   # Environment variables in the inactive branch are not required or expanded.
   # Switching backends does not migrate existing history.
   type: bbolt
   bbolt:
     path: ./data/uptime.db
-  redis:
-    url: "${UPTIME_REDIS_URL}"
-    key_prefix: fiber:uptime
+  valkey:
+    state:
+      url: "${UPTIME_VALKEY_URL}"
+      key_prefix: fiber:uptime
 
 auth:
   # Enable Basic Auth; health endpoints always stay public.
@@ -52,7 +53,7 @@ uptime:
 
 alerts:
   # Optional incident tracking and notifications; channel variables are ignored
-  # while disabled. Use only one alert executor per database/Redis prefix.
+  # while disabled. Use only one alert executor per database/Valkey prefix.
   enabled: false
   # Read-only /alerts page and API; requires enabled alerts and Basic Auth.
   history_enabled: false

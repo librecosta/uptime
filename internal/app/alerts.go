@@ -15,22 +15,18 @@ import (
 	"github.com/gofiber/fiber/v3/log"
 	"github.com/librecosta/uptime/internal/alerts"
 	"github.com/librecosta/uptime/internal/config"
-	"github.com/redis/go-redis/v9"
 )
 
 const alertBufferCapacity = 256
 
 // openAlertStore shares the monitoring resource owner, but never its schema.
-// The Redis store borrows the existing client and must not close it.
+// The Valkey store borrows the existing client and must not close it.
 func openAlertStore(ctx context.Context, resources *runtimeStorage, cfg config.Config) (alerts.Store, func() error, error) {
-	if resources.kind == config.StorageRedis {
-		client, ok := resources.redisClient.(*redis.Client)
-		if !ok {
-			return nil, nil, errors.New("alerts require the owned standalone Redis client")
-		}
-		store, err := alerts.NewRedisStore(client, resources.keyPrefix)
+	if resources.kind == config.StorageValkey {
+		client := resources.valkeyClient
+		store, err := alerts.NewValkeyStore(client, resources.keyPrefix)
 		if err == nil {
-			checkCtx, cancel := context.WithTimeout(ctx, redisStartupTimeout)
+			checkCtx, cancel := context.WithTimeout(ctx, valkeyStartupTimeout)
 			defer cancel()
 			err = store.Check(checkCtx)
 		}
@@ -158,7 +154,7 @@ func (r *alertRuntime) work(ctx context.Context) {
 		if ctx.Err() != nil {
 			break
 		}
-		// Redis clients can honor deadlines without immediately interrupting I/O
+		// Valkey clients can honor deadlines without immediately interrupting I/O
 		// on cancellation. Bound normal operations too, including an operation
 		// already in flight when shutdown starts; draining inherits its deadline.
 		opCtx, cancel := context.WithTimeout(ctx, r.opTimeout)

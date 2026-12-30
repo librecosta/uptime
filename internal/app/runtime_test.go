@@ -553,7 +553,7 @@ func TestAlertIngressOverflowAndStorageFailure(t *testing.T) {
 			var fail atomic.Bool
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			injected := errors.New("Redis URL and HEADER SECRET")
+			injected := errors.New("Valkey URL and HEADER SECRET")
 			wrapper := &testAlertStore{Store: store}
 			wrapper.active = func(ctx context.Context, id string) (*alerts.Incident, error) {
 				if mode == "overflow" {
@@ -734,7 +734,7 @@ func TestAlertStartupFailureCleanup(t *testing.T) {
 			s.deps.listen = func(network, _ string) (net.Listener, error) { return net.Listen(network, "127.0.0.1:0") }
 			if mode == "initialization" {
 				s.deps.openAlerts = func(context.Context, *runtimeStorage, config.Config) (alerts.Store, func() error, error) {
-					return nil, nil, errors.New("SECRET endpoint header or Redis URL")
+					return nil, nil, errors.New("SECRET endpoint header or Valkey URL")
 				}
 			}
 			err = s.Run(context.Background())

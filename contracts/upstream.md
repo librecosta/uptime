@@ -1,5 +1,7 @@
 # Upstream Contract
 
+The Valkey migration supersedes the historical Redis wiring below. The pinned Fiber Uptime module still imports its Redis backend transitively. LibreCosta selects the public custom storage interface for both backends. The internal history implementation adapts the MIT-licensed storage code at 2800b7917d0e to valkey-go v1.0.81, preserving the wire format. No application code instantiates go-redis.
+
 B2 uses Fiber v3.6.1, Fiber Storage Redis v3.6.2, go-redis v9.23.0,
 bbolt v1.5.0, stable `go.yaml.in/yaml/v3` v3.0.6, x/crypto v0.58.0 (bcrypt)
 and x/text v0.43.0 (username NFC). `go.mod` is authoritative. No CLI/config

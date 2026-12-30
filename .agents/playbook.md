@@ -27,7 +27,7 @@ must not be required to understand or safely modify the repository.
 | --- | --- |
 | CLI, configuration, user-visible behavior | [Compatibility](../contracts/compatibility.md) |
 | bbolt, history, retention, schema | [Persistence](../contracts/persistence.md) |
-| Fiber, Fiber Uptime, Redis, bbolt behavior or upgrades | [Upstream](../contracts/upstream.md) |
+| Fiber, Fiber Uptime, Valkey, bbolt behavior or upgrades | [Upstream](../contracts/upstream.md) |
 | Architectural boundaries | [Architecture](architecture.md), relevant [design](../docs/design/), then consider an [ADR](../docs/decisions/README.md) |
 
 ## Verification
@@ -81,7 +81,7 @@ declaring the final tree verified.
 
 When module inputs change, run `go mod tidy`, inspect `go.mod`/`go.sum`, and run
 `go list -m all`. Direct dependencies are Fiber v3, Fiber Contrib Uptime/Monitor,
-Fiber Storage Redis, go-redis, bbolt, YAML v3, x/crypto and x/text;
+valkey-go, bbolt, YAML v3, x/crypto and x/text;
 their transitive module graph is expected. Always finish with:
 
 ```sh
@@ -110,30 +110,30 @@ P3 integration tests use local `httptest.Server` targets, ephemeral listeners an
 temporary bbolt, with deadline polling and context cancellation. Verify Linux and
 Windows amd64 builds after lifecycle/signal changes; no release packaging is implied.
 
-P4 real Redis tests require an explicitly supplied `UPTIME_TEST_REDIS_URL`:
+P4 real Valkey tests require an explicitly supplied `UPTIME_TEST_VALKEY_URL`:
 
 ```sh
-UPTIME_TEST_REDIS_URL=redis://127.0.0.1:6379/15 go test ./internal/app/... ./internal/alerts/... -run '^TestRedisIntegration' -count=1
+UPTIME_TEST_VALKEY_URL=valkey://127.0.0.1:6379/15 go test ./internal/app/... ./internal/alerts/... -run '^TestValkeyIntegration' -count=1
 ```
 
-Without it, these tests skip; `make check` and `make race` require no Redis.
-The separate Go 1.27.x `redis-integration` CI job uses disposable official
-`redis:8.2.1-alpine` with a health check and runs only that test group. Real Redis
+Without it, these tests skip; `make check` and `make race` require no Valkey.
+The separate Go 1.27.x `valkey-integration` CI job uses disposable official
+`valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d` with a health check and runs only that test group. Real Valkey
 is not part of the race job. Each test owns a unique prefix and deletes only its
 own keys; never use Reset, FLUSHDB, or FLUSHALL. Tests start from YAML, use real
-Redis with controlled client fault injection, and cover probing, history, isolation,
+Valkey with controlled client fault injection, and cover probing, history, isolation,
 startup failure, degraded operation, recovery, and shutdown ownership. Report skips
-separately from actual Redis integration passes.
-P6-A standalone storage tests use the same Redis group/job and random-prefix
+separately from actual Valkey integration passes.
+P6-A standalone storage tests use the same Valkey group/job and random-prefix
 cleanup. They cover history/removal, retention TTL, isolation and resource
 ownership; regular checks also cover offline bbolt access/locking and safe errors.
 P6-B1 extends that same group with list/export checks through both standalone
 backends. Archive/CLI tests cover UTC/DST, full history, failure cleanup and
 no-replace publication. Verify file publication on Windows and Linux; report a
-platform's unavailable symlink or hard-link support accurately. No extra Redis job
+platform's unavailable symlink or hard-link support accurately. No extra Valkey job
 or container test dependency is needed.
 P6-B2 adds CLI checks for refusal before storage open, detached/last-service removal,
-unknown IDs, offline locks, and failure/Close ordering. The same Redis group also
+unknown IDs, offline locks, and failure/Close ordering. The same Valkey group also
 verifies guarded removal and preservation of other prefixes and services.
 
 P5 tests generate a CA and SAN certificate in Go and use clients that trust that
@@ -180,7 +180,7 @@ with `-trimpath`, so native execution is the version-injection acceptance check.
 The preview workflow runs manually and on PRs targeting pre-master. It performs
 these steps on Linux amd64 with the go.mod toolchain and uploads only a seven-day
 Actions Artifact with read-only repository permissions. Report cross-compiled targets
-separately from native executions and remote CI that has not run. No extra race/Redis run is
+separately from native executions and remote CI that has not run. No extra race/Valkey run is
 required for packaging-only changes; preserve the existing CI jobs.
 
 ## Docker / systemd Deployment (P7-B)
@@ -207,7 +207,7 @@ never prune unrelated Docker resources. No ARM64 execution or QEMU is required.
 The Docker preview workflow runs this same smoke on PRs targeting pre-master,
 manually, or after a develop push touching Docker inputs. It never logs in or
 pushes to a registry. Keep existing Go CI and packaging checks. Do not repeat
-race/Redis for deployment-only changes. If Docker is unavailable, report image/run
+race/Valkey for deployment-only changes. If Docker is unavailable, report image/run
 checks unverified, not passed. A newly added
 workflow has not run remotely until a permitted push and Actions run occur.
 

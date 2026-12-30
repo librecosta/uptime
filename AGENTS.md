@@ -5,12 +5,12 @@
 LibreCosta Uptime is a small, self-hosted uptime product built around Fiber.
 P1 provides a public bbolt backend; P2 adds strict configuration loading;
 P3 composes Fiber/Uptime into `serve` with bbolt, plain HTTP, health endpoints,
-and graceful shutdown. P4 adds upstream Redis persistence. P5 adds static native
+and graceful shutdown. P4 adds Valkey persistence. P5 adds static native
 TLS and optional single-user Basic Auth using Fiber's official middleware.
 P5.5 adds loopback defaults, a configured root redirect, LibreCosta branding, and
 Fiber Uptime v0.2.2; persistent identities and schema remain unchanged.
 P6-A adds internal standalone history access and explicit removal using the
-merged upstream Redis Store API. P6-B1 adds service list/export and Archive v1;
+merged Valkey Store API. P6-B1 adds service list/export and Archive v1;
 P6-B2 adds guarded removal of persisted services absent from the current YAML.
 P7-A adds standard-library five-platform packaging and Actions previews;
 P7-B adds Docker/systemd deployment and container previews. The release workflow
@@ -56,7 +56,7 @@ conflict before changing behavior; do not silently rewrite a contract or design.
 
 - Work within this repository; do not depend on surrounding workspace content.
 - Stay Fiber-native, with a deliberately small dependency surface. Direct dependencies
-  are Fiber v3, Fiber Contrib Uptime/Monitor, Fiber Storage Redis, go-redis, bbolt, and
+  are Fiber v3, Fiber Contrib Uptime/Monitor, valkey-go, bbolt, and
   stable YAML v3, x/crypto and x/text; keep their pinned versions.
 - Do not reimplement Fiber/Fiber Contrib Uptime behavior without a concrete product reason.
 - YAML is the user-facing configuration source of truth. Resolve and
@@ -71,7 +71,7 @@ conflict before changing behavior; do not silently rewrite a contract or design.
 - TLS wraps the tracked raw listener using the preloaded certificate and TLS 1.2
   minimum. Never reread certificates in Run, downgrade to HTTP, or bypass tracking.
 - `internal/app.New` performs no I/O. Single-use `Run` opens the selected storage,
-  completes preflight Ping (Redis: five seconds), and binds before
+  completes preflight Ping (Valkey: five seconds), and binds before
   constructing Uptime, then serves only configured endpoints without a self service.
 - The public `storage/bbolt` package must remain independent of `internal/*`.
 - Never delete service history implicitly. Version persistent schema evolution.
@@ -80,7 +80,7 @@ conflict before changing behavior; do not silently rewrite a contract or design.
   runtime creation stays unchanged. Derive active/detached solely from YAML IDs.
 - Before opening storage for removal, reject YAML-active IDs. Require a persisted
   detached ID, invoke the session's RemoveService once, then read back and Close
-  before success output. No force, automatic export or retry; coordinate Redis writers.
+  before success output. No force, automatic export or retry; coordinate Valkey writers.
 - Archive v1 reads the public Store contract, preserves real daily rows and raw
   sample counts, and uses calendar/DST-aware completed slots. Publish complete
   JSON with no overwrite; no raw config, credentials or instance metadata.
@@ -89,9 +89,9 @@ conflict before changing behavior; do not silently rewrite a contract or design.
 - Optional alerts initialize before Uptime construction. The hook only enqueues;
   one worker detects gaps and calls the existing engine. Join probes before
   stopping ingress/draining with an independent timeout, then join both workers
-  before closing alert persistence. Redis borrows the existing owned client.
-- Redis uses Fiber Storage and Uptime's native backend, never a custom Store.
-  Close the borrowed Fiber handle before the owned go-redis client. No backend
+  before closing alert persistence. Valkey borrows the existing owned client.
+- Use internal/history with the public Uptime Store interface for Valkey.
+  Close the shared valkey-go client after all consumers stop. No backend
   migration, fallback, reset, dual-write, or distributed scheduling.
 - Target-service failure is monitoring data; Uptime runtime failure is operational health.
 - No hot reload, management UI, user account system, alerting, APM, or unrelated

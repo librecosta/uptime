@@ -31,7 +31,7 @@ func TestActiveEnvironmentAndInactiveDiscard(t *testing.T) {
 	changes := map[string]any{
 		"server.address": "${ADDRESS}", "server.shutdown_timeout": "${SHUTDOWN}",
 		"server.tls.enabled": false, "server.tls.cert_file": "${BAD:-ignored}", "server.tls.key_file": "${MISSING}",
-		"storage.bbolt.path": "${DIR}/uptime.db", "storage.redis.url": "${BAD:-ignored}", "storage.redis.key_prefix": "",
+		"storage.bbolt.path": "${DIR}/uptime.db", "storage.valkey.state.url": "${BAD:-ignored}", "storage.valkey.state.key_prefix": "",
 		"auth.enabled": false, "auth.basic.username": "${MISSING}", "auth.basic.password_hash": "${bad expression}",
 		"uptime.interval": "${INTERVAL}", "uptime.retention": "${RETENTION}", "uptime.window": "${WINDOW}", "uptime.timezone": "${ZONE}",
 		"ui.path": "${UI_PATH}", "ui.title": "${TITLE}", "ui.description": "${DESCRIPTION}", "ui.footer": "${FOOTER}", "ui.favicon_url": "${ICON}",
@@ -43,7 +43,7 @@ func TestActiveEnvironmentAndInactiveDiscard(t *testing.T) {
 		"UI_PATH": "/status", "TITLE": "Status", "EMPTY": "", "FOOTER": "footer", "ICON": "/icon.svg", "NAME": "Website", "DESCRIPTION": "description", "URL": "https://example.invalid/", "TIMEOUT": "1s", "TOKEN": "injected-secret",
 	}
 	cfg := mustLoad(t, configData(t, changes), env(values))
-	if cfg.Server.TLS != nil || cfg.Storage.Redis != nil || cfg.Auth != nil {
+	if cfg.Server.TLS != nil || cfg.Storage.Valkey != nil || cfg.Auth != nil {
 		t.Fatal("inactive data survived")
 	}
 	if cfg.Server.Address != values["ADDRESS"] || cfg.Server.ShutdownTimeout != 2*time.Second || cfg.Storage.Bbolt.Path != "./somewhere/uptime.db" || cfg.Uptime.Interval != 3*time.Second || cfg.Uptime.Retention != 60 || cfg.Uptime.Window != 10 || cfg.Uptime.Timezone.String() != values["ZONE"] {
@@ -106,7 +106,7 @@ func TestHeaders(t *testing.T) {
 func TestSecretSafeErrors(t *testing.T) {
 	const secret = "SENSITIVE-unique-token"
 	for _, changes := range []map[string]any{
-		{"storage.type": "redis", "storage.redis.url": "redis://user:" + secret + "@example.invalid:bad/0"},
+		{"storage.type": "valkey", "storage.valkey.state.url": "valkey://user:" + secret + "@example.invalid:bad/0"},
 		{"endpoints.0.url": "https://example.invalid/%zz?token=" + secret},
 		{"endpoints.0.headers": map[string]string{"Authorization": "Bearer " + secret + "\n"}},
 		{"auth.enabled": true, "auth.basic.username": "", "auth.basic.password_hash": secret},

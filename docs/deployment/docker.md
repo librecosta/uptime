@@ -70,7 +70,7 @@ To enable alerts, add the `alerts` section from the example configuration for
 your version to the mounted YAML. The
 [v0.2.0 example](https://github.com/librecosta/uptime/blob/v0.2.0/configs/uptime.example.yaml)
 covers Webhook and Feishu/Lark channels. Use one alert executor per data
-directory/Redis prefix and keep channel credentials private. An empty channel
+directory/Valkey prefix and keep channel credentials private. An empty channel
 list lets you record incidents without sending notifications.
 
 ## Health and exposure
@@ -159,12 +159,12 @@ For a prepared bind mount, restore both files with
 users must preserve equivalent ownership inside the Linux volume; Windows file
 permissions alone do not establish container ownership.
 
-For Redis, reads may run online but are not a cross-call snapshot; coordinate all
+For Valkey, reads may run online but are not a cross-call snapshot; coordinate all
 writers before removing a service. Alert state uses the independent
-`<storage.redis.key_prefix>:alerts:v1:` namespace in the same configured database.
-Back up monitoring and alert keys together using Redis's own RDB/AOF and restore
+`<storage.valkey.state.key_prefix>:alerts:v1:` namespace in the same configured database.
+Back up monitoring and alert keys together using Valkey's own RDB/AOF and restore
 procedures, coordinated with its operator. Neither a bbolt copy nor a service
-export backs up Redis; there is no application backup job. Alert schema upgrades
+export backs up Valkey; there is no application backup job. Alert schema upgrades
 run before workers start; see the
 [alert migration contract](../../contracts/alerts.md#alert-schema-v2-migration-and-history).
 

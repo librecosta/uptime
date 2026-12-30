@@ -51,9 +51,9 @@ func New(cfg config.Config) (*Server, error) {
 		if cfg.Storage.Bbolt == nil {
 			return nil, errors.New("bbolt storage configuration is required")
 		}
-	case config.StorageRedis:
-		if cfg.Storage.Redis == nil || cfg.Storage.Redis.URL == nil {
-			return nil, errors.New("Redis storage configuration is required")
+	case config.StorageValkey:
+		if cfg.Storage.Valkey == nil || cfg.Storage.Valkey.URL == nil {
+			return nil, errors.New("Valkey storage configuration is required")
 		}
 	default:
 		return nil, errors.New("unsupported storage type")
@@ -76,7 +76,7 @@ func (e *operationError) Error() string { return e.operation }
 func (e *operationError) Unwrap() error { return e.cause }
 
 // safeError exposes only a fixed operation label: upstream errors may include
-// Redis/endpoint URLs, headers or hashes. Unwrap preserves errors.Is/errors.As;
+// Valkey/endpoint URLs, headers or hashes. Unwrap preserves errors.Is/errors.As;
 // callers must not print the unwrapped cause to user-facing logs or diagnostics.
 func safeError(operation string, cause error) error {
 	if cause == nil {

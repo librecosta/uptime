@@ -75,7 +75,7 @@ type CurrentDay struct {
 
 // Build reads all persisted daily rows for one service and today's raw summary.
 // It never rolls up, fills missing dates, or truncates to the UI window. Separate
-// queries do not provide a transactionally consistent snapshot on Redis.
+// queries do not provide a transactionally consistent snapshot on Valkey.
 func Build(ctx context.Context, reader Reader, options Options) (Archive, error) {
 	if err := ctx.Err(); err != nil {
 		return Archive{}, err

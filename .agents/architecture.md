@@ -4,7 +4,7 @@ P1 implements `storage/bbolt`, an independently reusable Fiber Uptime Store.
 P2 adds `internal/config`, called directly by `cmd/uptime config check`, alongside
 help/version. P3 adds `internal/app` and `serve`: bbolt, plain HTTP, upstream
 endpoint probing, built-in dashboard/API, health, and shutdown. The diagram shows
-the implemented composition. P4 adds optional upstream Redis persistence; P5 adds
+the implemented composition. P4 adds optional Valkey persistence; P5 adds
 static native TLS and single-user Basic Auth. P5.5 adds loopback defaults, a root
 redirect, LibreCosta branding, and Uptime v0.2.2.
 P6-A pins upstream PR #2535's merge and adds `OpenServiceStorage` for independent
@@ -32,11 +32,11 @@ internal/config      Fiber runtime
                          v
                  selected persistence
                     /           \
-           Config.Storage    Config.Store
+           Config.Storage    Config.Storage
                  |                |
-           storage/bbolt    Fiber Storage Redis
+           storage/bbolt    internal/history
                                   |
-                            owned go-redis client
+                            owned valkey-go client
 ```
 
 The CLI loads normalized configuration before constructing the app, which composes
@@ -49,7 +49,7 @@ upstream API in a new abstraction.
 | Area | Responsibility | Current status |
 | --- | --- | --- |
 | `cmd/uptime` | Executable entry point, signal context and CLI wiring | Help, version, config check, serve, service list/export/remove |
-| `internal/app` | Fiber composition, lifecycle, health, standalone storage sessions | bbolt or Redis, HTTP/HTTPS, optional Basic Auth; internal history access/removal |
+| `internal/app` | Fiber composition, lifecycle, health, standalone storage sessions | bbolt or Valkey, HTTP/HTTPS, optional Basic Auth; internal history access/removal |
 | `internal/config` | Strict YAML, defaults, active environment resolution, validation | Implemented; returns normalized typed config |
 | `internal/service` | Derive active/detached from current YAML IDs; guard explicit removal | Sorted terminal-safe list; existence check and one deletion with read-back |
 | `internal/archive` | Backend-independent service archive/export | Archive v1, completed slots, no-replace JSON publication |
@@ -73,11 +73,11 @@ upstream API in a new abstraction.
   Durations, calendar days, URLs, timezone, and active TLS keypairs are parsed
   before return. Do not repeat defaults, branch selection, or parsing in the app.
 - Config check may read active TLS files, but cannot create directories, open
-  databases, resolve DNS, connect Redis, bind listeners, or probe endpoints.
-- `app.New` accepts normalized bbolt/Redis and TLS/Auth configuration and allocates
+  databases, resolve DNS, connect Valkey, bind listeners, or probe endpoints.
+- `app.New` accepts normalized bbolt/Valkey and TLS/Auth configuration and allocates
   memory only. `Run` is single-use; an already-
   canceled context returns nil without side effects. Open selected storage, Ping,
-  and bind before `uptime.New`. Redis preflight uses a five-second context;
+  and bind before `uptime.New`. Valkey preflight uses a five-second context;
   parent cancellation cleans up and returns normally.
 - Listener order is raw TCP -> runtimeListener -> optional tls.Listener ->
   Fiber App.Listener. TLS uses the loaded certificate with a TLS 1.2 minimum,
@@ -103,13 +103,11 @@ upstream API in a new abstraction.
   combinations are supported. `auth.protect_uptime` defaults true and never makes
   enabled Monitor public; health and the root redirect remain public.
 - `runtimeStorage` is a small tagged backend with Ping/Close/config mapping.
-  bbolt uses `Config.Storage`; Redis uses `Config.Store` and `StorageKeyPrefix`.
-  They are mutually exclusive. The app owns the go-redis client with context
-  timeouts enabled; Fiber Storage borrows it. Keep Uptime's second Init/Ping.
+  Both use Config.Storage. Monitoring and alerts borrow the same owned Valkey client.
 - `OpenServiceStorage` reuses `openStorage` and its once-only resource cleanup.
-  Its three query methods use upstream Store types and safe errors. Redis opens
-  through public `uptime.NewRedisStore` with the configured prefix/retention and
-  a five-second initialization context; deletion uses `uptime.RemoveService`.
+  Its three query methods use upstream Store types and safe errors. Valkey opens
+  through internal/history with the configured prefix/retention and
+  a five-second initialization context; deletion uses the same history store.
   bbolt uses its existing Store and exclusive file lock. Initialization failures
   release acquired resources. Callers stop operations before closing a session.
   No listener, probe or maintenance task is started. Management requires an
@@ -128,14 +126,14 @@ upstream API in a new abstraction.
 - Removal checks YAML membership before opening storage, then verifies persisted
   existence, calls P6-A RemoveService once, and reads back before Close and success
   output. Policy lives in `internal/service`, not public storage. No force bypass,
-  automatic export or retry. Redis writers must be coordinated; read-back is only
+  automatic export or retry. Valkey writers must be coordinated; read-back is only
   a current observation and failures after a delete attempt do not imply rollback.
 - Runtime persistence goes through explicit persistence boundaries, with no
   hidden fallback to memory when a backend fails.
 - Fiber hooks own Uptime lifecycle. OnListen sets readiness; a shared once-only
   shutdown clears it before `ShutdownWithTimeout`. Uptime's pre-shutdown hook
-  cancels/waits workers; HTTP handlers drain before deferred storage Close. Redis
-  closes the Fiber handle then the owned client. A private
+  cancels/waits workers; HTTP handlers drain before deferred storage Close. Valkey
+  closes the owned client. A private
   listener wrapper synchronizes Serve entry and drains forced-closed connections
   on timeout. Preserve serve/shutdown/close errors together. Constructor/bind
   failures also release resources; never depend solely on GracefulContext.
@@ -144,15 +142,15 @@ upstream API in a new abstraction.
   Uptime construction. Hook callbacks only enqueue ordered endpoint results;
   sequence/store failures force a Gap through the existing engine. After Fiber
   joins upstream probes, stop ingress and drain with an independent shutdown
-  timeout, then cancel/join delivery and close alert persistence. Redis borrows the
+  timeout, then cancel/join delivery and close alert persistence. Valkey borrows the
   monitoring owner's client/prefix; bbolt uses a distinct sibling `alerts.db`.
-- Redis provides shared persistence, not leader election or distributed probe
+- Valkey provides shared persistence, not leader election or distributed probe
   scheduling. Backend selection never migrates, deletes, merges, or dual-writes data.
 - Target availability never determines the Uptime process's readiness.
 - Readiness is an atomic flag plus Store.Ping with a one-second context, not a
   duplicate of Uptime's degraded state. Runtime operation failures retain upstream
   policy; open/schema/lock, preflight, and listener bind failures are fatal at startup.
-  Redis readiness recovers when Ping succeeds again; no fallback backend exists.
+  Valkey readiness recovers when Ping succeeds again; no fallback backend exists.
 - The bbolt backend owns no goroutines or product policy. Transactions provide
   write serialization; caller callbacks run outside transactions. Its database
   format, scalar encoding, and invariants are validated by persistence tests.

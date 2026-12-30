@@ -17,10 +17,12 @@ type rawConfig struct {
 		Bbolt struct {
 			Path *string `yaml:"path"`
 		} `yaml:"bbolt"`
-		Redis struct {
-			URL       *string `yaml:"url"`
-			KeyPrefix *string `yaml:"key_prefix"`
-		} `yaml:"redis"`
+		Valkey struct {
+			State struct {
+				URL       *string `yaml:"url"`
+				KeyPrefix *string `yaml:"key_prefix"`
+			} `yaml:"state"`
+		} `yaml:"valkey"`
 	} `yaml:"storage"`
 	Uptime struct {
 		Interval  *string `yaml:"interval"`
@@ -100,7 +102,7 @@ func (r *rawConfig) defaults() {
 	defaultTo(&r.Server.ShutdownTimeout, "10s")
 	defaultTo(&r.Storage.Type, "bbolt")
 	defaultTo(&r.Storage.Bbolt.Path, "./data/uptime.db")
-	defaultTo(&r.Storage.Redis.KeyPrefix, "fiber:uptime")
+	defaultTo(&r.Storage.Valkey.State.KeyPrefix, "fiber:uptime")
 	defaultTo(&r.Uptime.Interval, "10s")
 	defaultTo(&r.Uptime.Retention, "90d")
 	defaultTo(&r.Uptime.Window, "30d")

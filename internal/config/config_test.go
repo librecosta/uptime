@@ -189,7 +189,7 @@ func TestDefaults(t *testing.T) {
 	if cfg.Server.Address != "127.0.0.1:18580" || cfg.Server.ShutdownTimeout != 10*time.Second || cfg.Server.TLS != nil || cfg.Auth != nil {
 		t.Fatal("server/auth defaults")
 	}
-	if cfg.Storage.Type != StorageBbolt || cfg.Storage.Bbolt == nil || cfg.Storage.Bbolt.Path != "./data/uptime.db" || cfg.Storage.Redis != nil {
+	if cfg.Storage.Type != StorageBbolt || cfg.Storage.Bbolt == nil || cfg.Storage.Bbolt.Path != "./data/uptime.db" || cfg.Storage.Valkey != nil {
 		t.Fatal("storage defaults")
 	}
 	if cfg.Uptime.Interval != 10*time.Second || cfg.Uptime.Retention != CalendarDays(90) || cfg.Uptime.Window != CalendarDays(30) || cfg.Uptime.Timezone != time.UTC {
@@ -248,7 +248,7 @@ func TestStrictYAML(t *testing.T) {
 		{"null field", minimal + "server: {address: null}\n", "type"},
 		{"empty scalar", minimal + "server:\n  address:\n", "type"},
 		{"null inactive", minimal + "auth: {enabled: false, basic: null}\n", "type"},
-		{"wrong inactive shape", minimal + "storage: {redis: [a]}\n", "type"},
+		{"wrong inactive shape", minimal + "storage: {valkey: [a]}\n", "type"},
 		{"nonstring header key", "endpoints: [{id: web, url: 'https://example.invalid', headers: {123: secret}}]", "string key"},
 		{"merge key", minimal + "ui: {<<: {title: value}}\n", "string key"},
 		{"bool env", minimal + "auth: {enabled: '${BOOL}'}\n", "type"},
@@ -460,7 +460,7 @@ func TestStorageAndNoSideEffects(t *testing.T) {
 	dir := t.TempDir()
 	dataPath := filepath.Join(dir, "missing", "uptime.db")
 	cfg := mustLoad(t, configData(t, map[string]any{"storage.bbolt.path": dataPath}), emptyEnv)
-	if cfg.Storage.Bbolt.Path != dataPath || cfg.Storage.Redis != nil {
+	if cfg.Storage.Bbolt.Path != dataPath || cfg.Storage.Valkey != nil {
 		t.Fatal("bbolt active branch")
 	}
 	if _, err := os.Stat(filepath.Dir(dataPath)); !os.IsNotExist(err) {
@@ -476,19 +476,19 @@ func TestStorageAndNoSideEffects(t *testing.T) {
 	if err != nil || string(data) != "not a database" {
 		t.Fatal("existing file changed")
 	}
-	for _, scheme := range []string{"redis", "rediss"} {
+	for _, scheme := range []string{"valkey", "valkeys"} {
 		cfg := mustLoad(t, configData(t, map[string]any{
-			"storage.type": "redis", "storage.redis.url": scheme + "://user:secret@never-resolves.invalid:6379/0",
+			"storage.type": "valkey", "storage.valkey.state.url": scheme + "://user:secret@never-resolves.invalid:6379/0",
 			"storage.bbolt.path": "${INVALID:-expression}",
 		}), emptyEnv)
-		if cfg.Storage.Bbolt != nil || cfg.Storage.Redis == nil || cfg.Storage.Redis.URL.Scheme != scheme || cfg.Storage.Redis.KeyPrefix != "fiber:uptime" {
-			t.Fatal("redis active branch")
+		if cfg.Storage.Bbolt != nil || cfg.Storage.Valkey == nil || cfg.Storage.Valkey.URL.Scheme != scheme || cfg.Storage.Valkey.KeyPrefix != "fiber:uptime" {
+			t.Fatal("valkey active branch")
 		}
 	}
-	for _, value := range []string{"", "http://example.invalid", "redis:///0", "redis://:6379", "redis://host:bad", "redis://%zz"} {
-		wantInvalid(t, configData(t, map[string]any{"storage.type": "redis", "storage.redis.url": value}), emptyEnv, "storage.redis.url")
+	for _, value := range []string{"", "http://example.invalid", "valkey:///0", "valkey://:6379", "valkey://host:bad", "valkey://%zz"} {
+		wantInvalid(t, configData(t, map[string]any{"storage.type": "valkey", "storage.valkey.state.url": value}), emptyEnv, "storage.valkey.state.url")
 	}
-	wantInvalid(t, configData(t, map[string]any{"storage.type": "redis", "storage.redis.url": "redis://example.invalid", "storage.redis.key_prefix": ""}), emptyEnv, "storage.redis.key_prefix")
+	wantInvalid(t, configData(t, map[string]any{"storage.type": "valkey", "storage.valkey.state.url": "valkey://example.invalid", "storage.valkey.state.key_prefix": ""}), emptyEnv, "storage.valkey.state.key_prefix")
 }
 
 func TestOfficialExample(t *testing.T) {
@@ -497,7 +497,7 @@ func TestOfficialExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := mustLoad(t, data, func(string) (string, bool) { t.Fatal("example requested environment"); return "", false })
-	if cfg.Storage.Bbolt == nil || cfg.Storage.Redis != nil || cfg.Server.TLS != nil || cfg.Auth != nil {
+	if cfg.Storage.Bbolt == nil || cfg.Storage.Valkey != nil || cfg.Server.TLS != nil || cfg.Auth != nil {
 		t.Fatal("example active branches")
 	}
 }

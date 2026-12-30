@@ -263,7 +263,7 @@ func TestServiceClosesBeforeOutputAndPreservesErrors(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	writeConfig(t, "uptime.yaml", "endpoints: []")
-	cause, closeCause := errors.New("redis://SECRET@host"), errors.New("close SECRET")
+	cause, closeCause := errors.New("valkey://SECRET@host"), errors.New("close SECRET")
 	for _, command := range [][]string{{"list"}, {"export", "web", "--output", "out.json"}} {
 		for _, queryErr := range []error{nil, cause} {
 			session := &failedServiceSession{queryErr: queryErr, closeErr: closeCause}

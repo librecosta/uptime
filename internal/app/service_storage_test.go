@@ -18,7 +18,7 @@ import (
 
 	"github.com/gofiber/contrib/v3/uptime"
 	uptimestorage "github.com/gofiber/contrib/v3/uptime/storage"
-	fiberredis "github.com/gofiber/storage/redis/v3"
+
 	"github.com/librecosta/uptime/internal/archive"
 	"github.com/librecosta/uptime/internal/config"
 	"github.com/librecosta/uptime/internal/service"
@@ -160,7 +160,7 @@ func TestServiceStorageBboltLock(t *testing.T) {
 }
 
 func TestServiceStorageCanceledBeforeOpen(t *testing.T) {
-	for _, cfg := range []config.Config{testConfig(t, "http://never-resolves.invalid"), redisTestConfig(t)} {
+	for _, cfg := range []config.Config{testConfig(t, "http://never-resolves.invalid"), valkeyTestConfig(t)} {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		session, err := OpenServiceStorage(ctx, cfg)
@@ -225,10 +225,10 @@ func (s serviceQueryFailure) QueryTodaySamples(context.Context, uptimestorage.Qu
 }
 
 func TestServiceStorageSafeQueryAndDeleteErrors(t *testing.T) {
-	cause := errors.New("redis://user:SECRET@host")
+	cause := errors.New("valkey://user:SECRET@host")
 	session := &ServiceStorage{
 		store:     serviceQueryFailure{cause: cause},
-		resources: wrapRedis(&pingClient{ping: func(context.Context) error { return cause }}),
+		resources: wrapValkey(&pingClient{ping: func(context.Context) error { return cause }}),
 	}
 	defer session.Close()
 	ctx := context.Background()
@@ -246,14 +246,14 @@ func TestServiceStorageSafeQueryAndDeleteErrors(t *testing.T) {
 func TestServiceStorageInitializationAndOwnership(t *testing.T) {
 	for _, outcome := range []string{"success", "failure", "canceled", "overflow"} {
 		t.Run(outcome, func(t *testing.T) {
-			cause, closeErr := errors.New("redis://user:SECRET@host"), errors.New("close SECRET")
+			cause, closeErr := errors.New("valkey://user:SECRET@host"), errors.New("close SECRET")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var pings, closes atomic.Int32
 			client := &pingClient{ping: func(ctx context.Context) error {
 				pings.Add(1)
 				deadline, ok := ctx.Deadline()
-				if !ok || time.Until(deadline) > redisStartupTimeout {
+				if !ok || time.Until(deadline) > valkeyStartupTimeout {
 					t.Error("factory initialization is not bounded")
 				}
 				if outcome == "canceled" {
@@ -264,12 +264,9 @@ func TestServiceStorageInitializationAndOwnership(t *testing.T) {
 				}
 				return nil
 			}}
-			resources := wrapRedis(client)
+			resources := wrapValkey(client)
 			client.closeClient = func() error {
 				closes.Add(1)
-				if _, err := resources.redis.Get("unused"); !errors.Is(err, fiberredis.ErrClosed) {
-					t.Error("client closed before Fiber handle")
-				}
 				return closeErr
 			}
 			retention := config.CalendarDays(7)
